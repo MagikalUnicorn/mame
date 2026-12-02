@@ -222,6 +222,8 @@ protected:
 	void configure_raster(int width, int height, rectangle const &visible, attotime period);
 	void reset_raster_origin(int row);
 	virtual rectangle picture_area() const;
+	void draw_picture(screen_device &screen, const rectangle &cliprect);
+	void draw_output(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect);
 	virtual void raster_end() { }
 	picture_event_delays predict_picture_delays(u32 events) const;
 	virtual void schedule_picture_irqs();
@@ -341,7 +343,6 @@ private:
 	TIMER_CALLBACK_MEMBER(raster_vblank);
 	std::pair<int, int> fixed_raster_offset(int delay_clocks) const;
 	void pixel_decoder_ctrl_w(u8 data);
-	void draw_output(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect);
 	void draw_tilemap(const rectangle &cliprect, int layer);
 	u32 graphics_address(graphics_source source, u8 mode, u32 entry, u32 tile_bytes) const;
 	void decode_inline_header(tile_data &tile);

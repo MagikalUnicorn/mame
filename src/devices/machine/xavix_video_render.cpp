@@ -753,9 +753,8 @@ void xavix_video_device::draw_tile_line(const rectangle &cliprect, const tile_da
 //  Field Composition
 //-------------------------------------------------
 
-u32 xavix_video_device::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect)
+void xavix_video_device::draw_picture(screen_device &screen, const rectangle &cliprect)
 {
-	// Output one field at a time. Interlaced field reconstruction belongs to the display.
 	m_pen_bitmap.fill(0, cliprect);
 	screen.priority().fill(0, cliprect);
 	// Picture-domain clipping precedes placement: shifting the origin must not
@@ -769,6 +768,15 @@ u32 xavix_video_device::screen_update(screen_device &screen, bitmap_rgb32 &bitma
 		draw_sprites(picture_clip);
 	}
 	mix_bitmap_layer(screen, cliprect);
+}
+
+u32 xavix_video_device::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect)
+{
+	// The palette and colour effects still apply to the backdrop outside the picture.
+	m_pen_bitmap.fill(0, cliprect);
+	rectangle const picture_clip = cliprect & picture_area();
+	if (!picture_clip.empty())
+		draw_picture(screen, picture_clip);
 	draw_output(screen, bitmap, cliprect);
 	return 0;
 }
@@ -802,7 +810,8 @@ u32 superxavix_video_device::screen_update(screen_device &screen, bitmap_rgb32 &
 	source_clip &= m_output_bitmap.cliprect();
 	if (!source_clip.empty())
 	{
-		xavix_video_device::screen_update(screen, m_output_bitmap, source_clip);
+		draw_picture(screen, source_clip);
+		draw_output(screen, m_output_bitmap, source_clip);
 		rectangle destination_clip = source_clip;
 		destination_clip.offset(xoffset, yoffset);
 		copybitmap(bitmap, m_output_bitmap, 0, 0, xoffset, yoffset, destination_clip);
