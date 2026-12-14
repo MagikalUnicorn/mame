@@ -6,10 +6,12 @@
 
 #pragma once
 
+#include "xavix_generation.h"
+
 class xavix_math_device : public device_t
 {
 public:
-	xavix_math_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock = 0);
+	xavix_math_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock, xavix_generation generation = xavix_generation::SUPER_XAVIX);
 
 	void map(address_map &map) ATTR_COLD;
 
@@ -19,6 +21,7 @@ protected:
 	virtual void device_reset() override ATTR_COLD;
 
 private:
+	void original_shift_w(u8 data);
 	u8 shift_ctrl_r();
 	void shift_ctrl_w(u8 data);
 	u8 shift_result_r();
@@ -33,6 +36,9 @@ private:
 
 	void multiply();
 
+	xavix_generation const m_generation;
+	u8 m_shift_ctrl;
+	u8 m_shift_data;
 	u8 m_multiplier_ctrl;
 	u8 m_multiplicand;
 	u8 m_multiplier;

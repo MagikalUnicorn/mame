@@ -8,6 +8,7 @@
 
 #include "xavix_adc.h"
 #include "xavix_anport.h"
+#include "xavix_generation.h"
 #include "xavix_io.h"
 #include "xavix_pio.h"
 #include "xavix_plotter.h"
@@ -87,7 +88,7 @@ protected:
 
 	void xavix_lowbus_map(address_map &map) ATTR_COLD;
 	u8 external_read_clocks(offs_t address, u8 overhead);
-	void configure_common(machine_config &config) ATTR_COLD;
+	void configure_common(machine_config &config, xavix_generation generation) ATTR_COLD;
 	virtual void configure_io(machine_config &config) ATTR_COLD;
 
 	required_device<xavix_device> m_maincpu;

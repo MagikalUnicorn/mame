@@ -194,7 +194,7 @@ void xavix_soc_device::device_add_mconfig(machine_config &config)
 	m_maincpu->external_read_clocks_callback().set([this] (offs_t address) { return external_read_clocks(address, 2); });
 	XAVIX_VIDEO(config, m_video, DERIVED_CLOCK(1, 1));
 	m_maincpu->set_addrmap(xavix_device::AS_LOW_BUS, *this, &xavix_soc_device::xavix_lowbus_map);
-	configure_common(config);
+	configure_common(config, xavix_generation::ORIGINAL);
 	// Earlier firmware retains Start readback and acknowledges completion on Start.
 	m_adc->set_legacy_control(true);
 }
@@ -205,7 +205,7 @@ void xavix2000_soc_device::device_add_mconfig(machine_config &config)
 	m_maincpu->external_read_clocks_callback().set([this] (offs_t address) { return external_read_clocks(address, 0); });
 	XAVIX2000_VIDEO(config, m_video, DERIVED_CLOCK(1, 1));
 	m_maincpu->set_addrmap(xavix_device::AS_LOW_BUS, *this, &xavix2000_soc_device::xavix_lowbus_map);
-	configure_common(config);
+	configure_common(config, xavix_generation::XAVIX_2000);
 	// XaviX2000 CIS firmware restarts mode-0 measurements with Run alone.
 	// TODO: distinguish Start from preset/divider-write effects on hardware.
 	m_timer->set_restart_on_run(true);
@@ -216,7 +216,7 @@ void superxavix_soc_device::device_add_mconfig(machine_config &config)
 	superxavix_device &cpu(SUPERXAVIX(config, m_maincpu, DERIVED_CLOCK(1, 1)));
 	SUPERXAVIX_VIDEO(config, m_video, DERIVED_CLOCK(1, 1));
 	cpu.set_addrmap(xavix_device::AS_LOW_BUS, *this, &superxavix_soc_device::superxavix_lowbus_map);
-	configure_common(config);
+	configure_common(config, xavix_generation::SUPER_XAVIX);
 
 	SUPERXAVIX_PIO(config, m_pio);
 	SUPERXAVIX_PLOTTER(config, m_plotter);
@@ -225,7 +225,7 @@ void superxavix_soc_device::device_add_mconfig(machine_config &config)
 	cpu.memory_control_callback().set(FUNC(superxavix_soc_device::cpu_memory_control_r));
 }
 
-void xavix_soc_device::configure_common(machine_config &config)
+void xavix_soc_device::configure_common(machine_config &config, xavix_generation generation)
 {
 	m_maincpu->set_addrmap(AS_PROGRAM, *this, &xavix_soc_device::xavix_map);
 	m_maincpu->set_addrmap(xavix_device::AS_EXTERNAL_BUS, *this, &xavix_soc_device::xavix_extbus_map);
@@ -247,7 +247,7 @@ void xavix_soc_device::configure_common(machine_config &config)
 
 	XAVIX_ANPORT(config, m_anport);
 
-	XAVIX_MATH(config, m_math);
+	XAVIX_MATH(config, m_math, 0, generation);
 
 	XAVIX_TIMER(config, m_timer, DERIVED_CLOCK(1, 2));
 	m_timer->irq_callback().set(m_intc, FUNC(xavix_intc_device::irq_w<xavix_intc_device::IRQ_TIMER>));
