@@ -357,7 +357,7 @@ sta_xav_idy
 	m_PC++;
 	m_TMP = read_zeropage(m_TMP2);
 	m_TMP = set_h(m_TMP, read_zeropage((m_TMP2+1) & 0xff));
-	read_zeropage(set_l(m_TMP, m_TMP+m_Y)); // TODO: Verify the original-chip dummy-read address.
+	read(set_l(m_TMP, m_TMP+m_Y)); // dummy read
 	write(m_TMP+m_Y, m_A);
 	prefetch();
 
