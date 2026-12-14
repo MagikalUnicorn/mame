@@ -6,12 +6,13 @@
 
 #pragma once
 
+#include "xavix_generation.h"
+
 class xavix_timer_device : public device_t
 {
 public:
-	xavix_timer_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock);
+	xavix_timer_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock, xavix_generation generation = xavix_generation::SUPER_XAVIX);
 
-	void set_restart_on_run(bool restart) { m_restart_on_run = restart; }
 	auto irq_callback() { return m_irq_cb.bind(); }
 	void map(address_map &map) ATTR_COLD;
 
@@ -38,7 +39,10 @@ private:
 	u8 mode_r();
 	void mode_w(u8 data);
 	u32 divisor() const;
+	u32 prescaler_phase() const;
+	u32 clocks_to_tick() const;
 	u32 terminal_ticks(u8 count) const;
+	void advance_ticks(u8 &control, u8 &count, u64 ticks) const;
 	u64 current_clock() const;
 	counter_state current_counter() const;
 	void synchronize();
@@ -47,7 +51,7 @@ private:
 	TIMER_CALLBACK_MEMBER(timer_expired);
 
 	devcb_write_line m_irq_cb;
-	bool m_restart_on_run;
+	xavix_generation const m_generation;
 	emu_timer *m_timer;
 	u8 m_ctrl;
 	u8 m_reload;

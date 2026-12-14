@@ -3,9 +3,13 @@
 /***************************************************************************
 
     XaviX general-purpose timer. Implements an 8-bit counter with a programmable
-    prescaler and reload value, selectable up/down counting, latched terminal-
-    count status and a separately enabled interrupt. Timer events and register
-    accesses advance the same clock-based counter state.
+    prescaler, reload value and terminal-count interrupt. The original timer
+    counts down and resumes the held count on Run. Later models support
+    selectable counting modes. Timer events and register accesses advance
+    the same clock-based counter state.
+
+    On original XaviX a rising edge of the selected prescaler bit clocks
+    the counter. Disabling the interrupt also clears its pending request.
 
 ***************************************************************************/
 
@@ -18,10 +22,10 @@
 
 DEFINE_DEVICE_TYPE(XAVIX_TIMER, xavix_timer_device, "xavix_timer", "XaviX General Timer")
 
-xavix_timer_device::xavix_timer_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock)
+xavix_timer_device::xavix_timer_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock, xavix_generation generation)
 	: device_t(mconfig, XAVIX_TIMER, tag, owner, clock)
 	, m_irq_cb(*this)
-	, m_restart_on_run(false)
+	, m_generation(generation)
 {
 }
 
@@ -31,7 +35,11 @@ void xavix_timer_device::map(address_map &map)
 	map(0x01, 0x01).rw(FUNC(xavix_timer_device::reload_r), FUNC(xavix_timer_device::reload_w));
 	map(0x02, 0x02).rw(FUNC(xavix_timer_device::prescaler_r), FUNC(xavix_timer_device::prescaler_w));
 	map(0x03, 0x03).r(FUNC(xavix_timer_device::count_r));
-	map(0x04, 0x04).rw(FUNC(xavix_timer_device::mode_r), FUNC(xavix_timer_device::mode_w));
+	// On original XaviX the timer counts down after writing 0, 1, 2 or 3 to $7c04.
+	if (m_generation == xavix_generation::ORIGINAL)
+		map(0x04, 0x04).noprw();
+	else
+		map(0x04, 0x04).rw(FUNC(xavix_timer_device::mode_r), FUNC(xavix_timer_device::mode_w));
 }
 
 void xavix_timer_device::device_start()
@@ -52,7 +60,10 @@ void xavix_timer_device::device_reset()
 	m_ctrl = 0;
 	m_reload = 0;
 	m_prescaler = 0;
-	m_count = 0;
+	// Reading COUNT immediately after reset on original XaviX returned $ff.
+	// Zero interrupts ddrfammt, rad_bb2 and evio before their handlers are installed.
+	// TODO: Check power-on variation. A separate startup returned $e1.
+	m_count = (m_generation == xavix_generation::ORIGINAL) ? 0xff : 0;
 	m_mode = 0;
 	m_prescaler_count = 0;
 	m_last_clock = current_clock();
@@ -63,6 +74,24 @@ void xavix_timer_device::device_reset()
 u32 xavix_timer_device::divisor() const
 {
 	return 1U << (m_prescaler + 2);
+}
+
+u32 xavix_timer_device::prescaler_phase() const
+{
+	// With tiles disabled, original XaviX measurements at settings 4 and 5
+	// put the first decrement half a period plus two master clocks after Reload.
+	return m_prescaler_count - 2;
+}
+
+u32 xavix_timer_device::clocks_to_tick() const
+{
+	if (m_generation == xavix_generation::ORIGINAL)
+	{
+		// The next rising edge is halfway through a prescaler period.
+		u32 const period = divisor();
+		return period - ((prescaler_phase() + period / 2) & (period - 1));
+	}
+	return m_prescaler_count + 1;
 }
 
 u32 xavix_timer_device::terminal_ticks(u8 count) const
@@ -89,36 +118,41 @@ auto xavix_timer_device::current_counter() const -> counter_state
 	// Retain its processed counter state until CPU time catches up.
 	if (now <= m_last_clock)
 		return state;
-	u64 clocks = now - m_last_clock;
+	u64 const clocks = now - m_last_clock;
 
 	if (!BIT(state.control, 0))
 	{
-		// An empty prescaler reloads even while the counter is stopped.
-		if (!state.prescaler_count)
+		// On later models an empty prescaler reloads even when stopped.
+		if (m_generation != xavix_generation::ORIGINAL && !state.prescaler_count)
 			state.prescaler_count = divisor() - 1;
 		return state;
 	}
 
-	u32 const first = state.prescaler_count + 1;
-	if (clocks < first)
-	{
+	u32 const first = clocks_to_tick();
+	if (m_generation == xavix_generation::ORIGINAL)
+		state.prescaler_count += u32(clocks);
+	else if (clocks < first)
 		state.prescaler_count -= clocks;
-		return state;
-	}
+	else
+		state.prescaler_count = divisor() - 1 - (clocks - first) % divisor();
 
-	clocks -= first;
-	u64 ticks = 1 + clocks / divisor();
-	state.prescaler_count = divisor() - 1 - clocks % divisor();
-	u32 const terminal = terminal_ticks(state.count);
+	if (clocks >= first)
+		advance_ticks(state.control, state.count, 1 + (clocks - first) / divisor());
+	return state;
+}
+
+void xavix_timer_device::advance_ticks(u8 &control, u8 &count, u64 ticks) const
+{
+	u32 const terminal = terminal_ticks(count);
 	if (ticks >= terminal)
 	{
-		state.control |= 0x80;
+		if (m_generation != xavix_generation::ORIGINAL || BIT(control, 6))
+			control |= 0x80;
 		ticks -= terminal;
-		state.count = m_mode < 2 ? m_reload : 1;
-		ticks %= terminal_ticks(state.count);
+		count = m_mode < 2 ? m_reload : 1;
+		ticks %= terminal_ticks(count);
 	}
-	state.count = m_mode < 2 ? state.count - ticks : state.count + ticks;
-	return state;
+	count = m_mode < 2 ? count - ticks : count + ticks;
 }
 
 void xavix_timer_device::synchronize()
@@ -148,8 +182,18 @@ void xavix_timer_device::schedule_timer()
 	// on the next register access, without scheduling every counter tick.
 	if ((m_ctrl & 0xc1) == 0x41)
 	{
-		u64 const target = m_last_clock + m_prescaler_count + 1 + u64(terminal_ticks(m_count) - 1) * divisor();
-		m_timer->adjust(attotime::from_ticks(target, clock() * 2) - machine().time());
+		u64 const clocks = clocks_to_tick() + u64(terminal_ticks(m_count) - 1) * divisor();
+		if (m_generation == xavix_generation::ORIGINAL)
+		{
+			// Deliver the interrupt on the first CPU cycle at or after underflow.
+			// A callback between cycles can otherwise advance COUNT before the
+			// preceding CPU read, making the counter depend on the IRQ enable bit.
+			m_timer->adjust(attotime::from_ticks((clocks + 2) / 3, clock() * 2 / 3));
+		}
+		else
+		{
+			m_timer->adjust(attotime::from_ticks(m_last_clock + clocks, clock() * 2) - machine().time());
+		}
 	}
 	else
 		m_timer->enable(false);
@@ -169,18 +213,19 @@ void xavix_timer_device::ctrl_w(u8 data)
 	LOGMASKED(LOG_TIMER, "%s: ctrl_w %02x\n", machine().describe_context(), data);
 	synchronize();
 
-	bool const start = !BIT(m_ctrl, 0) && BIT(data, 0);
-	bool const retrigger = m_restart_on_run && m_mode == 0 && BIT(data, 0);
+	bool const start = (m_generation != xavix_generation::ORIGINAL) && !BIT(m_ctrl, 0) && BIT(data, 0);
+	// XaviX2000 CIS firmware restarts mode-0 measurements with Run alone.
+	// TODO: Distinguish Run from preset/divider-write effects on hardware.
+	bool const retrigger = (m_generation == xavix_generation::XAVIX_2000) && (m_mode == 0) && BIT(data, 0);
 	bool const reload = m_mode == 1 ? BIT(data, 0) : (start || retrigger || BIT(data, 1));
 	bool const reset_prescaler = m_mode == 1 ? BIT(data, 0) : (BIT(data, 1) || (start && m_mode >= 2));
 	if (reload)
 		m_count = m_mode < 2 ? m_reload : 1;
 	if (reset_prescaler)
-		m_prescaler_count = divisor() - 1;
+		m_prescaler_count = (m_generation == xavix_generation::ORIGINAL) ? 0 : (divisor() - 1);
 
-	// Bit 1 is a reload command, not a stored mode. Pending status is
-	// independent of interrupt enable and is cleared only by writing bit 7.
-	m_ctrl = (BIT(data, 7) ? 0 : (m_ctrl & 0x80)) | (data & 0x41);
+	bool const clear = BIT(data, 7) || (m_generation == xavix_generation::ORIGINAL && !BIT(data, 6));
+	m_ctrl = (clear ? 0 : (m_ctrl & 0x80)) | (data & 0x41);
 	update_irq();
 	schedule_timer();
 }
@@ -208,7 +253,15 @@ void xavix_timer_device::prescaler_w(u8 data)
 {
 	LOGMASKED(LOG_TIMER, "%s: prescaler_w %02x\n", machine().describe_context(), data);
 	synchronize();
-	m_prescaler = data & 0x0f;
+	u8 const divider = data & 0x0f;
+	// Switching from a low tap to a high one is itself a rising edge.
+	if (m_generation == xavix_generation::ORIGINAL && BIT(m_ctrl, 0)
+			&& !BIT(prescaler_phase(), m_prescaler + 1) && BIT(prescaler_phase(), divider + 1))
+	{
+		advance_ticks(m_ctrl, m_count, 1);
+		update_irq();
+	}
+	m_prescaler = divider;
 	schedule_timer();
 }
 
