@@ -43,7 +43,6 @@ private:
 	u32 clocks_to_tick() const;
 	u32 terminal_ticks(u8 count) const;
 	void advance_ticks(u8 &control, u8 &count, u64 ticks) const;
-	u64 current_clock() const;
 	counter_state current_counter() const;
 	void synchronize();
 	void update_irq();

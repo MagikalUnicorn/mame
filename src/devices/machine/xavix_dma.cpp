@@ -7,9 +7,8 @@
     and reports completion through status and an optional interrupt. A pending
     destination write is retained separately from the source-read phase.
 
-    Transfer timing is approximate: each byte uses four peripheral clocks,
-    divided between its read and write phases. Bus bursts and contention
-    are not modelled.
+    Transfer timing is approximate. The source read and destination write
+    each take two ticks at half the master clock.
 
     TODO:
     - Model bus bursts and contention.
@@ -152,7 +151,11 @@ void xavix_dma_device::mode_w(u8 data)
 void xavix_dma_device::schedule_transfer()
 {
 	if (!m_transfer_timer->enabled() && (m_byte_pending || (BIT(m_ctrl, 0) && get_u16le(m_len.data()))))
-		m_transfer_timer->adjust(clocks_to_attotime(2));
+	{
+		// Rounding four individual master clocks can advance the transfer
+		// ahead of a CPU access on the same half-rate clock edge.
+		m_transfer_timer->adjust(attotime::from_ticks(2, clock() / 2));
+	}
 }
 
 void xavix_dma_device::complete_transfer(bool acknowledge)
@@ -170,8 +173,6 @@ void xavix_dma_device::update_irq()
 
 TIMER_CALLBACK_MEMBER(xavix_dma_device::transfer_tick)
 {
-	// Approximate timing: retain four peripheral clocks per byte, divided
-	// between its read and write. Bus bursts and contention are not modelled.
 	if (m_byte_pending)
 	{
 		u16 const destination = get_u16le(m_dst.data());

@@ -70,9 +70,9 @@ void xavix_sound_device::device_start()
 {
 	space(AS_PROGRAM).cache(m_descriptors);
 
-	// Each divider tick spans eight input clocks.  At the reset divider, the
-	// stream runs at one frame per sample (about 167.8 kHz with the NTSC clock).
-	m_stream = stream_alloc(0, OUTPUT_CHANNEL_COUNT, clock() / (STREAM_TICKS_PER_SAMPLE * CLOCKS_PER_DIVIDER_TICK));
+	// At reset each voice slot spans 16 master clocks. One complete scan
+	// produces one stream sample (about 167.8 kHz with the NTSC clock).
+	m_stream = stream_alloc(0, OUTPUT_CHANNEL_COUNT, clock() / (VOICE_COUNT * STREAM_TICKS_PER_SAMPLE));
 	for (u32 index = 0; index < std::size(m_tempo_timer); index++)
 		m_tempo_timer[index] = timer_alloc(FUNC(xavix_sound_device::tempo_timer_tick), this);
 

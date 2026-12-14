@@ -237,22 +237,22 @@ void xavix_soc_device::configure_common(machine_config &config, xavix_generation
 	configure_io(config);
 	m_io->irq_callback().set(m_intc, FUNC(xavix_intc_device::irq_w<xavix_intc_device::IRQ_IO>));
 
-	XAVIX_ADC(config, m_adc, DERIVED_CLOCK(1, 2), generation);
+	XAVIX_ADC(config, m_adc, DERIVED_CLOCK(1, 1), generation);
 	m_adc->irq_callback().set(m_intc, FUNC(xavix_intc_device::irq_w<xavix_intc_device::IRQ_ADC>));
 
 	XAVIX_ANPORT(config, m_anport);
 
 	XAVIX_MATH(config, m_math, 0, generation);
 
-	XAVIX_TIMER(config, m_timer, DERIVED_CLOCK(1, 2), generation);
+	XAVIX_TIMER(config, m_timer, DERIVED_CLOCK(1, 1), generation);
 	m_timer->irq_callback().set(m_intc, FUNC(xavix_intc_device::irq_w<xavix_intc_device::IRQ_TIMER>));
 
-	XAVIX_DMA(config, m_dma, DERIVED_CLOCK(1, 2));
+	XAVIX_DMA(config, m_dma, DERIVED_CLOCK(1, 1));
 	m_dma->source_read_callback().set(*this, FUNC(xavix_soc_device::read_banked_data_bypass));
 	m_dma->destination_write_callback().set([this] (offs_t address, u8 data) { m_maincpu->write_banked_data_raw(address, data); });
 	m_dma->irq_callback().set(m_intc, FUNC(xavix_intc_device::irq_w<xavix_intc_device::IRQ_DMA>));
 
-	XAVIX_SOUND(config, m_sound, DERIVED_CLOCK(1, 2));
+	XAVIX_SOUND(config, m_sound, DERIVED_CLOCK(1, 1));
 	m_sound->sample_read_callback().set(*this, FUNC(xavix_soc_device::read_banked_data_bypass));
 	m_sound->set_addrmap(AS_PROGRAM, address_map_constructor(
 		[this] (address_map &map) { map(0x0000, 0x3fff).ram().share(m_mainram); },

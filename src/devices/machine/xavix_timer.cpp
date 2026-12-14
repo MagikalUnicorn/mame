@@ -66,7 +66,7 @@ void xavix_timer_device::device_reset()
 	m_count = (m_generation == xavix_generation::ORIGINAL) ? 0xff : 0;
 	m_mode = 0;
 	m_prescaler_count = 0;
-	m_last_clock = current_clock();
+	m_last_clock = attotime_to_clocks(machine().time());
 	m_timer->enable(false);
 	update_irq();
 }
@@ -101,19 +101,10 @@ u32 xavix_timer_device::terminal_ticks(u8 count) const
 	return u8(m_mode < 2 ? count - m_mode : m_reload - count) + 1;
 }
 
-u64 xavix_timer_device::current_clock() const
-{
-	// The counter runs at twice the peripheral clock. Use the same
-	// attosecond quantisation as from_ticks when locating clock edges.
-	u32 const frequency = clock() * 2;
-	attotime const now = machine().time();
-	return u64(now.seconds()) * frequency + now.attoseconds() / HZ_TO_ATTOSECONDS(frequency);
-}
-
 auto xavix_timer_device::current_counter() const -> counter_state
 {
 	counter_state state{m_ctrl, m_count, m_prescaler_count};
-	u64 const now = current_clock();
+	u64 const now = attotime_to_clocks(machine().time());
 	// A timer callback can run a few clocks ahead of the next CPU access.
 	// Retain its processed counter state until CPU time catches up.
 	if (now <= m_last_clock)
@@ -157,7 +148,7 @@ void xavix_timer_device::advance_ticks(u8 &control, u8 &count, u64 ticks) const
 
 void xavix_timer_device::synchronize()
 {
-	u64 const now = current_clock();
+	u64 const now = attotime_to_clocks(machine().time());
 	if (now <= m_last_clock)
 		return;
 
@@ -188,11 +179,11 @@ void xavix_timer_device::schedule_timer()
 			// Deliver the interrupt on the first CPU cycle at or after underflow.
 			// A callback between cycles can otherwise advance COUNT before the
 			// preceding CPU read, making the counter depend on the IRQ enable bit.
-			m_timer->adjust(attotime::from_ticks((clocks + 2) / 3, clock() * 2 / 3));
+			m_timer->adjust(attotime::from_ticks((clocks + 2) / 3, clock() / 3));
 		}
 		else
 		{
-			m_timer->adjust(attotime::from_ticks(m_last_clock + clocks, clock() * 2) - machine().time());
+			m_timer->adjust(clocks_to_attotime(m_last_clock + clocks) - machine().time());
 		}
 	}
 	else

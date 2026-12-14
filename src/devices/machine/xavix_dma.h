@@ -13,8 +13,8 @@ class xavix_dma_device : public device_t
 public:
 	xavix_dma_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock);
 
-	// The device clock is the peripheral clock. Callbacks retain full byte
-	// addresses; source decoding and banked destination writes belong to the bus.
+	// Callbacks retain full byte addresses. Source decoding and banked
+	// destination writes belong to the bus.
 	auto source_read_callback() { return m_source_read_cb.bind(); }
 	auto destination_write_callback() { return m_destination_write_cb.bind(); }
 	auto irq_callback() { return m_irq_cb.bind(); }

@@ -49,7 +49,6 @@ private:
 	void tablet_ctrl_w(u8 data);
 
 	u8 sample_input();
-	u64 current_ticks() const;
 	u32 clocks_to_completion() const;
 	void advance(u64 clocks);
 	void start_conversion();

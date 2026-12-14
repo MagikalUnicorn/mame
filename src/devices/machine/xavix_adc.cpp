@@ -92,7 +92,7 @@ void xavix_adc_device::device_reset()
 	// The register copies that output on the next clock. Cold output is zero.
 	m_result_pending = true;
 	m_capture_edge = false;
-	m_last_update_ticks = current_ticks();
+	m_last_update_ticks = attotime_to_clocks(machine().time());
 	m_audio_sample.fill(0x80);
 	update_irq();
 	// An initial conversion supplies the result that epo_quiz polls at boot.
@@ -108,7 +108,7 @@ void xavix_adc_device::start_conversion()
 		// DATA, DONE and the IRQ become visible together after 68 master
 		// clocks per divider unit. Round up to the next three-clock CPU cycle.
 		u32 const clocks = 68 * ORIGINAL_RATE_DIVIDERS[m_rate_select];
-		m_original_completion_timer->adjust(attotime::from_ticks((clocks + 2) / 3, clock() * 2 / 3));
+		m_original_completion_timer->adjust(attotime::from_ticks((clocks + 2) / 3, clock() / 3));
 	}
 }
 
@@ -198,16 +198,9 @@ TIMER_CALLBACK_MEMBER(xavix_adc_device::original_conversion_complete)
 	update_irq();
 }
 
-u64 xavix_adc_device::current_ticks() const
-{
-	attotime const now = machine().time();
-	u32 const frequency = clock() * 2;
-	return u64(now.seconds()) * frequency + now.attoseconds() / HZ_TO_ATTOSECONDS(frequency);
-}
-
 void xavix_adc_device::synchronize()
 {
-	u64 const now = current_ticks();
+	u64 const now = attotime_to_clocks(machine().time());
 	// A CPU register access can precede a timer callback that already ran a
 	// few clocks ahead. Keep the synchronized position monotonic.
 	if (now > m_last_update_ticks)
@@ -233,7 +226,7 @@ void xavix_adc_device::schedule_conversion()
 	if (m_countdown && !BIT(m_ctrl, 7))
 		clocks = std::min(clocks, clocks_to_completion());
 	if (clocks != std::numeric_limits<u32>::max())
-		m_conversion_timer->adjust(attotime::from_ticks(m_last_update_ticks + clocks, clock() * 2) - machine().time());
+		m_conversion_timer->adjust(clocks_to_attotime(m_last_update_ticks + clocks) - machine().time());
 	else
 		m_conversion_timer->adjust(attotime::never);
 }
