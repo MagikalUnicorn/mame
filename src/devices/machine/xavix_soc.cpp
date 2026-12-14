@@ -190,8 +190,8 @@ void superxavix_soc_device::superxavix_lowbus_map(address_map &map)
 
 void xavix_soc_device::device_add_mconfig(machine_config &config)
 {
-	XAVIX(config, m_maincpu, DERIVED_CLOCK(1, 2));
-	m_maincpu->external_read_clocks_callback().set(FUNC(xavix_soc_device::external_read_clocks));
+	XAVIX(config, m_maincpu, DERIVED_CLOCK(1, 3));
+	m_maincpu->external_read_clocks_callback().set([this] (offs_t address) { return external_read_clocks(address, 2); });
 	XAVIX_VIDEO(config, m_video, DERIVED_CLOCK(1, 1));
 	m_maincpu->set_addrmap(xavix_device::AS_LOW_BUS, *this, &xavix_soc_device::xavix_lowbus_map);
 	configure_common(config);
@@ -202,7 +202,7 @@ void xavix_soc_device::device_add_mconfig(machine_config &config)
 void xavix2000_soc_device::device_add_mconfig(machine_config &config)
 {
 	XAVIX2000(config, m_maincpu, DERIVED_CLOCK(1, 2));
-	m_maincpu->external_read_clocks_callback().set(FUNC(xavix2000_soc_device::external_read_clocks));
+	m_maincpu->external_read_clocks_callback().set([this] (offs_t address) { return external_read_clocks(address, 0); });
 	XAVIX2000_VIDEO(config, m_video, DERIVED_CLOCK(1, 1));
 	m_maincpu->set_addrmap(xavix_device::AS_LOW_BUS, *this, &xavix2000_soc_device::xavix_lowbus_map);
 	configure_common(config);
@@ -433,16 +433,17 @@ u32 xavix_soc_device::screen_update(screen_device &screen, bitmap_rgb32 &bitmap,
 //  Memory Access Control
 //-------------------------------------------------
 
-u8 xavix_soc_device::external_read_clocks(offs_t address)
+u8 xavix_soc_device::external_read_clocks(offs_t address, u8 overhead)
 {
 	if (!external_access(address))
-		return 2;
+		return 0;
 
 	// SSD's US6070205A, figs. 10 and 11, selects the external area by A22 or A23.
-	// The read lengths are inferred from SuperXaviX.
+	// XaviX2000 timing is still inferred from SuperXaviX.
+	// TODO: Investigate stale reads at setting 2 and loss of video at 1 on original XaviX.
 	bool const area_b = BIT(address, BIT(m_external_map_ctrl, 0) ? 22 : 23);
 	u8 const clocks = (area_b ? m_ram_access_ctrl : m_rom_access_ctrl) & 7;
-	return clocks ? clocks : 8;
+	return (clocks ? clocks : 8) + overhead;
 }
 
 u8 xavix_soc_device::rom_access_ctrl_r()

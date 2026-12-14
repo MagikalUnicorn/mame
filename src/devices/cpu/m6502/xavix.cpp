@@ -32,11 +32,11 @@
 DEFINE_DEVICE_TYPE(XAVIX, xavix_device, "xavix", "XaviX (SSD 97 / SSD 98)")
 
 xavix_device::xavix_device(const machine_config &mconfig, const char *tag, device_t *owner, uint32_t clock) :
-	xavix_device(mconfig, XAVIX, tag, owner, clock, false, true)
+	xavix_device(mconfig, XAVIX, tag, owner, clock, CLOCK_DIVIDER, false, true)
 {
 }
 
-xavix_device::xavix_device(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, uint32_t clock, bool full_bank_register_decode, bool use_separate_codebank_stack) :
+xavix_device::xavix_device(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, uint32_t clock, u8 clock_divider, bool full_bank_register_decode, bool use_separate_codebank_stack) :
 	m6502_device(mconfig, type, tag, owner, clock),
 	m_data_address_mask(0x7fffff),
 	m_full_bank_register_decode(full_bank_register_decode),
@@ -44,7 +44,8 @@ xavix_device::xavix_device(const machine_config &mconfig, device_type type, cons
 	m_extbus_config("extbus", ENDIANNESS_LITTLE, 8, 24),
 	m_interrupt_vector_callback(*this),
 	m_use_separate_codebank_stack(use_separate_codebank_stack),
-	m_external_read_clocks_cb(*this, 2)
+	m_clock_divider(clock_divider),
+	m_external_read_clocks_cb(*this, 0)
 {
 	m_program_config.m_addr_width = 24;
 	m_program_config.m_logaddr_width = 24;
@@ -102,12 +103,12 @@ void xavix_device::device_start()
 	save_item(NAME(m_codebank_stack));
 	save_item(NAME(m_codebank_stack_pointer));
 	if (!m_external_read_clocks_cb.isunset())
-		save_item(NAME(m_rom_clock_remainder));
+		save_item(NAME(m_external_clock_remainder));
 }
 
 void xavix_device::device_reset()
 {
-	m_rom_clock_remainder = 0;
+	m_external_clock_remainder = 0;
 	m_codebank_stack_pointer = 0xff;
 	std::ranges::fill(m_codebank_stack, 0x00);
 
@@ -131,7 +132,7 @@ offs_t xavix_device::pc_to_external(u16 pc)
 
 u32 xavix_device::execute_max_cycles() const noexcept
 {
-	// An eight-master-clock external read takes four CPU cycles.
+	// At most four CPU cycles per read, including a carried fraction (10/3 or 8/2).
 	return m6502_device::execute_max_cycles() * 4;
 }
 
@@ -241,12 +242,12 @@ u8 xavix_device::finish_read(u32 address, u8 data)
 		return data;
 
 	u8 const clocks = m_external_read_clocks_cb(address);
-	if (clocks > 2)
+	if (clocks > m_clock_divider)
 	{
-		// The opcode core already accounts for two master clocks per access.
-		u32 const wait = clocks - 2 + m_rom_clock_remainder;
-		access_after_delay(wait / 2);
-		m_rom_clock_remainder = BIT(wait, 0);
+		// The opcode core accounts for one cycle. Carry partial cycles across reads.
+		u32 const wait = clocks - m_clock_divider + m_external_clock_remainder;
+		access_after_delay(wait / m_clock_divider);
+		m_external_clock_remainder = wait % m_clock_divider;
 	}
 	return data;
 }

@@ -16,6 +16,8 @@ public:
 		AS_EXTERNAL_BUS = 6
 	};
 
+	static constexpr u32 CLOCK_DIVIDER = 3;
+
 	xavix_device(const machine_config &mconfig, const char *tag, device_t *owner, uint32_t clock);
 
 	virtual std::unique_ptr<util::disasm_interface> create_disassembler() override;
@@ -62,7 +64,7 @@ protected:
 	u32 m_data_address_mask;
 	bool m_full_bank_register_decode;
 
-	xavix_device(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, uint32_t clock, bool full_bank_register_decode, bool use_separate_codebank_stack);
+	xavix_device(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, uint32_t clock, u8 clock_divider, bool full_bank_register_decode, bool use_separate_codebank_stack);
 
 	uint32_t code_address(uint16_t adr) { return adr | (m_codebank << 16); }
 
@@ -244,8 +246,9 @@ protected:
 private:
 	u8 finish_read(u32 address, u8 data);
 
+	u8 const m_clock_divider;
 	devcb_read8 m_external_read_clocks_cb;
-	u8 m_rom_clock_remainder;
+	u8 m_external_clock_remainder;
 };
 
 DECLARE_DEVICE_TYPE(XAVIX, xavix_device)
