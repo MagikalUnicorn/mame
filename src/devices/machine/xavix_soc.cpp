@@ -195,8 +195,6 @@ void xavix_soc_device::device_add_mconfig(machine_config &config)
 	XAVIX_VIDEO(config, m_video, DERIVED_CLOCK(1, 1));
 	m_maincpu->set_addrmap(xavix_device::AS_LOW_BUS, *this, &xavix_soc_device::xavix_lowbus_map);
 	configure_common(config, xavix_generation::ORIGINAL);
-	// Earlier firmware retains Start readback and acknowledges completion on Start.
-	m_adc->set_legacy_control(true);
 }
 
 void xavix2000_soc_device::device_add_mconfig(machine_config &config)
@@ -239,7 +237,7 @@ void xavix_soc_device::configure_common(machine_config &config, xavix_generation
 	configure_io(config);
 	m_io->irq_callback().set(m_intc, FUNC(xavix_intc_device::irq_w<xavix_intc_device::IRQ_IO>));
 
-	XAVIX_ADC(config, m_adc, DERIVED_CLOCK(1, 2));
+	XAVIX_ADC(config, m_adc, DERIVED_CLOCK(1, 2), generation);
 	m_adc->irq_callback().set(m_intc, FUNC(xavix_intc_device::irq_w<xavix_intc_device::IRQ_ADC>));
 
 	XAVIX_ANPORT(config, m_anport);

@@ -6,14 +6,15 @@
 
 #pragma once
 
+#include "xavix_generation.h"
+
 #include <array>
 
 class xavix_adc_device : public device_t, public device_sound_interface
 {
 public:
-	xavix_adc_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock);
+	xavix_adc_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock, xavix_generation generation = xavix_generation::SUPER_XAVIX);
 	void set_audio_channel(u8 channel) { set_audio_input(0, channel); }
-	void set_legacy_control(bool enabled) { m_legacy_control = enabled; }
 	void set_audio_input(u32 input, u8 channel)
 	{
 		assert(input < m_audio_channel.size() && channel < m_audio_channel.size());
@@ -36,7 +37,8 @@ protected:
 	virtual void sound_stream_update(sound_stream &stream) override;
 
 private:
-	static constexpr std::array<u16, 8> CONVERSION_PERIODS = { 255, 512, 1023, 11, 15, 31, 63, 127 };
+	static constexpr std::array<u8, 8> ORIGINAL_RATE_DIVIDERS = { 32, 64, 128, 1, 2, 4, 8, 16 };
+	static constexpr std::array<u16, 8> XAVIX2000_RELOAD_COUNTS = { 511, 1024, 2047, 22, 31, 63, 127, 255 };
 
 	u8 data_r();
 	u8 ctrl_r();
@@ -48,16 +50,21 @@ private:
 
 	u8 sample_input();
 	u64 current_ticks() const;
+	u32 clocks_to_completion() const;
 	void advance(u64 clocks);
+	void start_conversion();
 	void synchronize();
 	void schedule_conversion();
 	void update_irq();
 	u8 status() const;
 	TIMER_CALLBACK_MEMBER(conversion_tick);
+	TIMER_CALLBACK_MEMBER(original_conversion_complete);
 
 	devcb_write_line m_irq_cb;
 	devcb_read8::array<8> m_input_cb;
 
+	xavix_generation const m_generation;
+	u32 const m_converter_clock_divider;
 	u8 m_result;
 	u8 m_converter_result;
 	u8 m_converter_sample;
@@ -71,9 +78,9 @@ private:
 	bool m_conversion_pulse;
 	bool m_result_pending;
 	bool m_capture_edge;
-	bool m_legacy_control;
 	u64 m_last_update_ticks;
 	emu_timer *m_conversion_timer;
+	emu_timer *m_original_completion_timer;
 	sound_stream *m_audio_stream;
 	std::array<u8, 8> m_audio_channel;
 	std::array<u8, 8> m_audio_sample;
