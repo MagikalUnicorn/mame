@@ -195,6 +195,7 @@ void xavix_soc_device::device_add_mconfig(machine_config &config)
 	XAVIX_VIDEO(config, m_video, DERIVED_CLOCK(1, 1));
 	m_maincpu->set_addrmap(xavix_device::AS_LOW_BUS, *this, &xavix_soc_device::xavix_lowbus_map);
 	configure_common(config, xavix_generation::ORIGINAL);
+	m_dma->source_read_clocks_callback().set([this] (offs_t address) { return external_read_clocks(address, 2); });
 }
 
 void xavix2000_soc_device::device_add_mconfig(machine_config &config)

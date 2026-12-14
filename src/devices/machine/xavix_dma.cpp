@@ -7,8 +7,9 @@
     and reports completion through status and an optional interrupt. A pending
     destination write is retained separately from the source-read phase.
 
-    Transfer timing is approximate. The source read and destination write
-    each take two ticks at half the master clock.
+    Original XaviX ROM transfers take the programmed read time plus two
+    master clocks per byte. The split between read and write is inferred.
+    Other transfers retain the approximate four clocks per phase.
 
     TODO:
     - Model bus bursts and contention.
@@ -29,6 +30,7 @@ DEFINE_DEVICE_TYPE(XAVIX_DMA, xavix_dma_device, "xavix_dma", "XaviX DMA Controll
 
 xavix_dma_device::xavix_dma_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock)
 	: device_t(mconfig, XAVIX_DMA, tag, owner, clock)
+	, m_source_read_clocks_cb(*this, 0)
 	, m_source_read_cb(*this, 0)
 	, m_destination_write_cb(*this)
 	, m_irq_cb(*this)
@@ -54,7 +56,6 @@ void xavix_dma_device::device_start()
 	save_item(NAME(m_ctrl));
 	save_item(NAME(m_mode));
 	save_item(NAME(m_pending_data));
-	save_item(NAME(m_byte_pending));
 }
 
 void xavix_dma_device::device_reset()
@@ -65,7 +66,6 @@ void xavix_dma_device::device_reset()
 	m_ctrl = 0;
 	m_mode = 0;
 	m_pending_data = 0;
-	m_byte_pending = false;
 	m_in_destination_callback = false;
 	m_destination_written = false;
 	m_transfer_timer->enable(false);
@@ -150,12 +150,16 @@ void xavix_dma_device::mode_w(u8 data)
 
 void xavix_dma_device::schedule_transfer()
 {
-	if (!m_transfer_timer->enabled() && (m_byte_pending || (BIT(m_ctrl, 0) && get_u16le(m_len.data()))))
-	{
-		// Rounding four individual master clocks can advance the transfer
-		// ahead of a CPU access on the same half-rate clock edge.
-		m_transfer_timer->adjust(attotime::from_ticks(2, clock() / 2));
-	}
+	if (m_transfer_timer->enabled() || !BIT(m_ctrl, 0) || !get_u16le(m_len.data()))
+		return;
+
+	// A read carries the following write delay in half-rate ticks.
+	// Keep fixed phases on half-rate edges for coincident CPU accesses.
+	u8 const clocks = m_source_read_clocks_cb(get_u24le(m_src.data()));
+	if (clocks)
+		m_transfer_timer->adjust(clocks_to_attotime(clocks), 1);
+	else
+		m_transfer_timer->adjust(attotime::from_ticks(2, clock() / 2), 2);
 }
 
 void xavix_dma_device::complete_transfer(bool acknowledge)
@@ -173,11 +177,10 @@ void xavix_dma_device::update_irq()
 
 TIMER_CALLBACK_MEMBER(xavix_dma_device::transfer_tick)
 {
-	if (m_byte_pending)
+	if (!param)
 	{
 		u16 const destination = get_u16le(m_dst.data());
 		u8 const data = m_pending_data;
-		m_byte_pending = false;
 		// The destination may be a DMA register. Complete this phase before
 		// the callback, giving destination-register writes priority over the
 		// counter increment, including writes that leave its value unchanged.
@@ -188,13 +191,14 @@ TIMER_CALLBACK_MEMBER(xavix_dma_device::transfer_tick)
 		if (!m_destination_written)
 			put_u16le(m_dst.data(), (destination + 1) & 0x7fff);
 		m_destination_written = false;
+		schedule_transfer();
 	}
 	else if (BIT(m_ctrl, 0) && get_u16le(m_len.data()))
 	{
 		u32 const source = get_u24le(m_src.data());
 		u16 const remaining = get_u16le(m_len.data()) - 1;
 		m_pending_data = m_source_read_cb(source);
-		m_byte_pending = true;
+		m_transfer_timer->adjust(attotime::from_ticks(param, clock() / 2));
 		put_u24le(m_src.data(), (source + 1) & 0xffffff);
 		put_u16le(m_len.data(), remaining);
 		// Completion reports the last source read; its buffered destination
@@ -202,5 +206,4 @@ TIMER_CALLBACK_MEMBER(xavix_dma_device::transfer_tick)
 		if (!remaining)
 			complete_transfer();
 	}
-	schedule_transfer();
 }

@@ -15,6 +15,8 @@ public:
 
 	// Callbacks retain full byte addresses. Source decoding and banked
 	// destination writes belong to the bus.
+	// A zero read duration selects fixed timing for both phases.
+	auto source_read_clocks_callback() { return m_source_read_clocks_cb.bind(); }
 	auto source_read_callback() { return m_source_read_cb.bind(); }
 	auto destination_write_callback() { return m_destination_write_cb.bind(); }
 	auto irq_callback() { return m_irq_cb.bind(); }
@@ -42,6 +44,7 @@ private:
 	void update_irq();
 	TIMER_CALLBACK_MEMBER(transfer_tick);
 
+	devcb_read8 m_source_read_clocks_cb;
 	devcb_read8 m_source_read_cb;
 	devcb_write8 m_destination_write_cb;
 	devcb_write_line m_irq_cb;
@@ -52,7 +55,6 @@ private:
 	u8 m_ctrl;
 	u8 m_mode;
 	u8 m_pending_data;
-	bool m_byte_pending;
 	bool m_in_destination_callback;
 	bool m_destination_written;
 	emu_timer *m_transfer_timer;
