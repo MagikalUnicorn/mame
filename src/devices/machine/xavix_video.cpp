@@ -36,11 +36,11 @@ DEFINE_DEVICE_TYPE(XAVIX2000_VIDEO, xavix2000_video_device, "xavix2000_video", "
 DEFINE_DEVICE_TYPE(SUPERXAVIX_VIDEO, superxavix_video_device, "superxavix_video", "SuperXaviX Video")
 
 xavix_video_device::xavix_video_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock)
-	: xavix_video_device(mconfig, XAVIX_VIDEO, tag, owner, clock, 1)
+	: xavix_video_device(mconfig, XAVIX_VIDEO, tag, owner, clock, 1, 526)
 {
 }
 
-xavix_video_device::xavix_video_device(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, u32 clock, int video_hres_scale)
+xavix_video_device::xavix_video_device(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, u32 clock, int video_hres_scale, u16 ntsc_field_half_lines)
 	: device_t(mconfig, type, tag, owner, clock)
 	, device_video_interface(mconfig, *this)
 	, device_gfx_interface(mconfig, *this)
@@ -59,6 +59,7 @@ xavix_video_device::xavix_video_device(const machine_config &mconfig, device_typ
 	, m_segment_regs(*this, "segment_regs")
 	, m_video_standard(video_standard::NTSC)
 	, m_video_hres_scale(video_hres_scale)
+	, m_ntsc_field_half_lines(ntsc_field_half_lines)
 	, m_gfx_region(*this, finder_base::DUMMY_TAG)
 {
 }
