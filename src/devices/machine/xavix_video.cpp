@@ -672,8 +672,7 @@ TIMER_CALLBACK_MEMBER(xavix_video_device::sprite_dma_tick)
 		}
 	}
 
-	// Transfer on alternate master clocks without bus contention.
-	// TODO: Model shared-bus contention and sprite RAM read/write timing.
+	// TODO: Measure CPU contention on later generations and sprite RAM read/write timing.
 	if (m_sprite_dma_ctrl & SPRITE_DMA_RUN)
 		m_sprite_dma_timer->adjust(clocks_to_attotime(SPRITE_DMA_BYTE_CLOCKS));
 }

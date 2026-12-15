@@ -28,6 +28,7 @@ public:
 
 	template <typename... T> void set_interrupt_vector_callback(T &&... args) { m_interrupt_vector_callback.set(std::forward<T>(args)...); }
 	auto external_read_clocks_callback() { return m_external_read_clocks_cb.bind(); }
+	auto lowbus_wait_callback() { return m_lowbus_wait_cb.bind(); }
 	void set_data_address_mask(u32 mask) { m_data_address_mask = mask; }
 
 	// Other bus masters bypass CPU buffering and wait states.
@@ -245,9 +246,11 @@ protected:
 
 private:
 	u8 finish_read(u32 address, u8 data);
+	void add_wait_clocks(u8 clocks);
 
 	u8 const m_clock_divider;
 	devcb_read8 m_external_read_clocks_cb;
+	devcb_read_line m_lowbus_wait_cb;
 	u8 m_external_clock_remainder;
 };
 

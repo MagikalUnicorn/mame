@@ -38,6 +38,7 @@ public:
 	virtual void map(address_map &map) ATTR_COLD;
 	virtual u32 screen_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect);
 	u8 read_low_bus_bypass(u32 address);
+	int sprite_dma_active() const { return (m_sprite_dma_ctrl & SPRITE_DMA_RUN) != 0; }
 	virtual void vblank();
 
 protected:

@@ -45,7 +45,8 @@ xavix_device::xavix_device(const machine_config &mconfig, device_type type, cons
 	m_interrupt_vector_callback(*this),
 	m_use_separate_codebank_stack(use_separate_codebank_stack),
 	m_clock_divider(clock_divider),
-	m_external_read_clocks_cb(*this, 0)
+	m_external_read_clocks_cb(*this, 0),
+	m_lowbus_wait_cb(*this, 0)
 {
 	m_program_config.m_addr_width = 24;
 	m_program_config.m_logaddr_width = 24;
@@ -102,7 +103,7 @@ void xavix_device::device_start()
 	save_item(NAME(m_codebank));
 	save_item(NAME(m_codebank_stack));
 	save_item(NAME(m_codebank_stack_pointer));
-	if (!m_external_read_clocks_cb.isunset())
+	if (!m_external_read_clocks_cb.isunset() || !m_lowbus_wait_cb.isunset())
 		save_item(NAME(m_external_clock_remainder));
 }
 
@@ -243,13 +244,19 @@ u8 xavix_device::finish_read(u32 address, u8 data)
 
 	u8 const clocks = m_external_read_clocks_cb(address);
 	if (clocks > m_clock_divider)
-	{
-		// The opcode core accounts for one cycle. Carry partial cycles across reads.
-		u32 const wait = clocks - m_clock_divider + m_external_clock_remainder;
-		access_after_delay(wait / m_clock_divider);
-		m_external_clock_remainder = wait % m_clock_divider;
-	}
+		add_wait_clocks(clocks - m_clock_divider);
+	else if (!clocks && m_lowbus_wait_cb())
+		add_wait_clocks(1);
 	return data;
+}
+
+void xavix_device::add_wait_clocks(u8 clocks)
+{
+	// The opcode core counts one cycle per access. External reads and low-bus
+	// waits share the fractional part of the next CPU cycle.
+	u32 const wait = clocks + m_external_clock_remainder;
+	access_after_delay(wait / m_clock_divider);
+	m_external_clock_remainder = wait % m_clock_divider;
 }
 
 // opcode reads
@@ -347,7 +354,11 @@ void xavix_device::mi_xavix::write(uint16_t adr, uint8_t val)
 
 void xavix_device::mi_xavix::write_banked(uint32_t adr, uint8_t val)
 {
+	// Sample before the write, which can itself start sprite DMA.
+	bool const wait = !BIT(adr, 23) && !BIT(adr, 15) && m_base->m_lowbus_wait_cb();
 	m_base->write_banked_data_raw(adr, val);
+	if (wait && !m_base->machine().side_effects_disabled() && !m_base->access_to_be_redone_noclear())
+		m_base->add_wait_clocks(1);
 }
 
 void xavix_device::set_codebank(uint8_t bank)

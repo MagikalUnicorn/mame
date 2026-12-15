@@ -193,6 +193,8 @@ void xavix_soc_device::device_add_mconfig(machine_config &config)
 	XAVIX(config, m_maincpu, DERIVED_CLOCK(1, 3));
 	m_maincpu->external_read_clocks_callback().set([this] (offs_t address) { return external_read_clocks(address, 2); });
 	XAVIX_VIDEO(config, m_video, DERIVED_CLOCK(1, 1));
+	// Internal CPU accesses take four master clocks instead of three during sprite DMA.
+	m_maincpu->lowbus_wait_callback().set(m_video, FUNC(xavix_video_device::sprite_dma_active));
 	m_maincpu->set_addrmap(xavix_device::AS_LOW_BUS, *this, &xavix_soc_device::xavix_lowbus_map);
 	configure_common(config, xavix_generation::ORIGINAL);
 	m_dma->source_read_clocks_callback().set([this] (offs_t address) { return external_read_clocks(address, 2); });
