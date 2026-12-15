@@ -136,12 +136,10 @@ void xavix_state::configure_board(machine_config &config)
 	PALETTE(config, m_palette, palette_device::BLACK, 256);
 
 	SCREEN(config, m_screen);
-	// Round the screen height to whole lines while retaining the hardware field period.
-	u16 const half_lines = m_soc->ntsc_field_half_lines();
-	u16 const height = (half_lines + 1) / 2;
 	m_screen->set_raw(m_soc->clock() / xavix_video_device::PICTURE_PIXEL_CLOCKS,
-			NTSC_RASTER_WIDTH, NTSC_HBLANK_END, NTSC_RASTER_WIDTH, height, NTSC_VBLANK_END, height);
-	m_screen->set_refresh(attotime::from_ticks(u64(NTSC_LINE_CLOCKS) * half_lines, m_soc->clock() * 2));
+			NTSC_RASTER_WIDTH, NTSC_HBLANK_END, NTSC_RASTER_WIDTH, NTSC_RASTER_HEIGHT, NTSC_VBLANK_END, NTSC_RASTER_HEIGHT);
+	m_screen->set_refresh(attotime::from_ticks(
+			u64(NTSC_LINE_CLOCKS) * xavix_video_device::NTSC_FIELD_HALF_LINES, m_soc->clock() * 2));
 	m_screen->set_screen_update(m_soc, FUNC(xavix_soc_device::screen_update));
 
 	m_soc->add_route(0, "speaker", 1.0, 0);

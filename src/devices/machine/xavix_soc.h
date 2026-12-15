@@ -43,7 +43,6 @@ public:
 	}
 	template <typename T> void set_palette(T &&tag) { m_video.lookup()->set_palette(std::forward<T>(tag)); }
 	template <typename T> void set_gfx_region(T &&tag) { m_video.lookup()->set_gfx_region(std::forward<T>(tag)); }
-	u16 ntsc_field_half_lines() const { return m_video.lookup()->ntsc_field_half_lines(); }
 	void set_video_standard(xavix_video_device::video_standard standard) { m_video.lookup()->set_video_standard(standard); }
 	void set_data_address_mask(u32 mask) ATTR_COLD;
 	template <typename... T> void set_external_code_read_callback(T &&... args) { m_external_code_read_cb.set(std::forward<T>(args)...); }

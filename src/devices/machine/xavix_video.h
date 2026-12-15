@@ -18,6 +18,7 @@ class xavix_video_device : public device_t, public device_video_interface, publi
 public:
 	static constexpr u32 NTSC_LINE_CLOCKS = 2730;
 	static constexpr u32 PAL_LINE_CLOCKS = 2724;
+	static constexpr u32 NTSC_FIELD_HALF_LINES = 526;
 	static constexpr u32 PAL_FIELD_HALF_LINES = 625;
 	static constexpr int PICTURE_PIXEL_CLOCKS = 8;
 
@@ -26,7 +27,6 @@ public:
 
 	xavix_video_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock);
 
-	u16 ntsc_field_half_lines() const { return m_ntsc_field_half_lines; }
 	void set_video_standard(video_standard standard) { m_video_standard = standard; }
 	template <typename T> void set_gfx_region(T &&tag) { m_gfx_region.set_tag(std::forward<T>(tag)); }
 	template <typename... T> void set_video_read_callback(T &&... args) { m_video_read_cb.set(std::forward<T>(args)...); }
@@ -184,7 +184,7 @@ protected:
 		u32 m_bits = 0;
 	};
 
-	xavix_video_device(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, u32 clock, int video_hres_scale, u16 ntsc_field_half_lines = 525);
+	xavix_video_device(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, u32 clock, int video_hres_scale);
 
 	// device_t implementation
 	virtual void device_start() override ATTR_COLD;
@@ -349,7 +349,6 @@ private:
 	void draw_sprites(const rectangle &cliprect);
 	void draw_tile_line(const rectangle &cliprect, const tile_data &tile, int xpos, int ypos, int line, int xoffset);
 
-	u16 const m_ntsc_field_half_lines;
 	required_memory_region m_gfx_region;
 	rectangle m_raster_visible;
 	emu_timer *m_vblank_start_timer;

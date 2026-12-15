@@ -9,8 +9,8 @@
 
     TODO:
     - Align partial updates with the retained picture counters.
-    - Confirm original-chip vertical counter endpoints and PAL-M/PAL-N
-      selection/status encoding.
+    - Confirm XaviX2000 NTSC and original XaviX PAL field periods, output
+      phase and PAL-M/PAL-N selection/status encoding.
 
 ***************************************************************************/
 
@@ -217,9 +217,9 @@ void superxavix_video_device::apply_video_timing()
 auto xavix_video_device::counter_parameters() const -> counter_config
 {
 	bool const pal = m_video_standard == video_standard::PAL;
-	// TODO: Measure the XaviX2000 NTSC and original PAL field periods and output phase.
+	// Assume XaviX2000 shares the 263-line NTSC field measured on original XaviX.
 	u16 const period = (pal ? PAL_LINE_CLOCKS : NTSC_LINE_CLOCKS) - 1;
-	return { period, u16((pal ? PAL_FIELD_HALF_LINES : m_ntsc_field_half_lines) - 1), u16(0x0800 | (period / 2)), 3,
+	return { period, u16((pal ? PAL_FIELD_HALF_LINES : NTSC_FIELD_HALF_LINES) - 1), u16(0x0800 | (period / 2)), 3,
 			u16((pal ? -586 : -574) & 0x0fff), u16((pal ? -41 : -13) & 0x01ff) };
 }
 

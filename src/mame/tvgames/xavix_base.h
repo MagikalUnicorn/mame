@@ -85,6 +85,7 @@ protected:
 	static constexpr u32 PAL_LINE_CLOCKS = xavix_video_device::PAL_LINE_CLOCKS;
 	static constexpr u32 NTSC_RASTER_WIDTH = (NTSC_LINE_CLOCKS + xavix_video_device::PICTURE_PIXEL_CLOCKS - 1) / xavix_video_device::PICTURE_PIXEL_CLOCKS;
 	static constexpr u32 PAL_RASTER_WIDTH = (PAL_LINE_CLOCKS + xavix_video_device::PICTURE_PIXEL_CLOCKS - 1) / xavix_video_device::PICTURE_PIXEL_CLOCKS;
+	static constexpr u32 NTSC_RASTER_HEIGHT = (xavix_video_device::NTSC_FIELD_HALF_LINES + 1) / 2;
 	static constexpr u32 PAL_RASTER_HEIGHT = (xavix_video_device::PAL_FIELD_HALF_LINES + 1) / 2;
 	// Independent blanking boundaries on the original-chip raster.
 	static constexpr u32 NTSC_HBLANK_END = 61;
