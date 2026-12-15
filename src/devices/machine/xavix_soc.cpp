@@ -192,7 +192,7 @@ void xavix_soc_device::device_add_mconfig(machine_config &config)
 {
 	XAVIX(config, m_maincpu, DERIVED_CLOCK(1, 3));
 	m_maincpu->external_read_clocks_callback().set([this] (offs_t address) { return external_read_clocks(address, 2); });
-	m_maincpu->external_data_callback().set([this] (u8 data) { m_external_data = data; });
+	m_maincpu->set_external_data_callback(*this, FUNC(xavix_soc_device::sample_external_data));
 	XAVIX_VIDEO(config, m_video, DERIVED_CLOCK(1, 1));
 	// Internal CPU accesses take four master clocks instead of three during sprite DMA.
 	m_maincpu->lowbus_wait_callback().set(m_video, FUNC(xavix_video_device::sprite_dma_active));
@@ -393,6 +393,14 @@ u8 xavix_soc_device::code_r(offs_t address)
 	return external_access(address) ? m_external_code_read_cb(address & 0x7fffff) : m_lowbus.read_byte(address & 0x7fff);
 }
 
+u8 xavix_soc_device::sample_external_data(u8 clocks, u8 data)
+{
+	// At setting 2 (four master clocks), original XaviX samples the previous
+	// external byte before latching the requested one.
+	u8 const previous = std::exchange(m_external_data, data);
+	return clocks == 4 ? previous : data;
+}
+
 u8 xavix_soc_device::dma_source_r(offs_t address)
 {
 	// Original XaviX samples the last external byte for low-bus sources.
@@ -454,7 +462,7 @@ u8 xavix_soc_device::external_read_clocks(offs_t address, u8 overhead)
 
 	// SSD's US6070205A, figs. 10 and 11, selects the external area by A22 or A23.
 	// XaviX2000 timing is still inferred from SuperXaviX.
-	// TODO: Investigate stale reads at setting 2 and loss of video at 1 on original XaviX.
+	// TODO: Investigate loss of video after a read at setting 1 on original XaviX.
 	bool const area_b = BIT(address, BIT(m_external_map_ctrl, 0) ? 22 : 23);
 	u8 const clocks = (area_b ? m_ram_access_ctrl : m_rom_access_ctrl) & 7;
 	return (clocks ? clocks : 8) + overhead;

@@ -91,6 +91,7 @@ void xavix_device::device_start()
 
 	// bind delegates
 	m_interrupt_vector_callback.resolve();
+	m_external_data_cb.resolve();
 
 	init();
 
@@ -244,8 +245,8 @@ u8 xavix_device::finish_read(u32 address, u8 data)
 		return data;
 
 	u8 const clocks = m_external_read_clocks_cb(address);
-	if (clocks)
-		m_external_data_cb(data);
+	if (clocks && !m_external_data_cb.isnull())
+		data = m_external_data_cb(clocks, data);
 
 	if (clocks > m_clock_divider)
 		add_wait_clocks(clocks - m_clock_divider);
