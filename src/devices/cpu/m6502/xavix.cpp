@@ -46,6 +46,7 @@ xavix_device::xavix_device(const machine_config &mconfig, device_type type, cons
 	m_use_separate_codebank_stack(use_separate_codebank_stack),
 	m_clock_divider(clock_divider),
 	m_external_read_clocks_cb(*this, 0),
+	m_external_data_cb(*this),
 	m_lowbus_wait_cb(*this, 0)
 {
 	m_program_config.m_addr_width = 24;
@@ -243,6 +244,9 @@ u8 xavix_device::finish_read(u32 address, u8 data)
 		return data;
 
 	u8 const clocks = m_external_read_clocks_cb(address);
+	if (clocks)
+		m_external_data_cb(data);
+
 	if (clocks > m_clock_divider)
 		add_wait_clocks(clocks - m_clock_divider);
 	else if (!clocks && m_lowbus_wait_cb())

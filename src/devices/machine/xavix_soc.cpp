@@ -192,12 +192,15 @@ void xavix_soc_device::device_add_mconfig(machine_config &config)
 {
 	XAVIX(config, m_maincpu, DERIVED_CLOCK(1, 3));
 	m_maincpu->external_read_clocks_callback().set([this] (offs_t address) { return external_read_clocks(address, 2); });
+	m_maincpu->external_data_callback().set([this] (u8 data) { m_external_data = data; });
 	XAVIX_VIDEO(config, m_video, DERIVED_CLOCK(1, 1));
 	// Internal CPU accesses take four master clocks instead of three during sprite DMA.
 	m_maincpu->lowbus_wait_callback().set(m_video, FUNC(xavix_video_device::sprite_dma_active));
 	m_maincpu->set_addrmap(xavix_device::AS_LOW_BUS, *this, &xavix_soc_device::xavix_lowbus_map);
 	configure_common(config, xavix_generation::ORIGINAL);
-	m_dma->source_read_clocks_callback().set([this] (offs_t address) { return external_read_clocks(address, 2); });
+	m_dma->source_read_callback().set(FUNC(xavix_soc_device::dma_source_r));
+	// Low-address transfers take six master clocks per byte, including the two-clock write.
+	m_dma->source_read_clocks_callback().set([this] (offs_t address) { return external_access(address) ? external_read_clocks(address, 2) : 4; });
 }
 
 void xavix2000_soc_device::device_add_mconfig(machine_config &config)
@@ -207,6 +210,7 @@ void xavix2000_soc_device::device_add_mconfig(machine_config &config)
 	XAVIX2000_VIDEO(config, m_video, DERIVED_CLOCK(1, 1));
 	m_maincpu->set_addrmap(xavix_device::AS_LOW_BUS, *this, &xavix2000_soc_device::xavix_lowbus_map);
 	configure_common(config, xavix_generation::XAVIX_2000);
+	m_dma->source_read_callback().set(*this, FUNC(xavix_soc_device::read_banked_data_bypass));
 }
 
 void superxavix_soc_device::device_add_mconfig(machine_config &config)
@@ -215,6 +219,7 @@ void superxavix_soc_device::device_add_mconfig(machine_config &config)
 	SUPERXAVIX_VIDEO(config, m_video, DERIVED_CLOCK(1, 1));
 	cpu.set_addrmap(xavix_device::AS_LOW_BUS, *this, &superxavix_soc_device::superxavix_lowbus_map);
 	configure_common(config, xavix_generation::SUPER_XAVIX);
+	m_dma->source_read_callback().set(*this, FUNC(xavix_soc_device::read_banked_data_bypass));
 
 	SUPERXAVIX_PIO(config, m_pio);
 	SUPERXAVIX_PLOTTER(config, m_plotter);
@@ -251,7 +256,6 @@ void xavix_soc_device::configure_common(machine_config &config, xavix_generation
 	m_timer->irq_callback().set(m_intc, FUNC(xavix_intc_device::irq_w<xavix_intc_device::IRQ_TIMER>));
 
 	XAVIX_DMA(config, m_dma, DERIVED_CLOCK(1, 1));
-	m_dma->source_read_callback().set(*this, FUNC(xavix_soc_device::read_banked_data_bypass));
 	m_dma->destination_write_callback().set([this] (offs_t address, u8 data) { m_maincpu->write_banked_data_raw(address, data); });
 	m_dma->irq_callback().set(m_intc, FUNC(xavix_intc_device::irq_w<xavix_intc_device::IRQ_DMA>));
 
@@ -309,6 +313,8 @@ void xavix_soc_device::device_start()
 	};
 	m_watchdog_tap = m_maincpu->space(xavix_device::AS_LOW_BUS).install_readwrite_tap(0x7a00, 0x7a01, "watchdog_ports", service, service);
 
+	if (type() == XAVIX_SOC)
+		save_item(NAME(m_external_data));
 	save_item(NAME(m_rom_access_ctrl));
 	save_item(NAME(m_ram_access_ctrl));
 	save_item(NAME(m_external_map_ctrl));
@@ -334,6 +340,7 @@ void superxavix_soc_device::device_start()
 
 void xavix_soc_device::device_reset()
 {
+	m_external_data = 0xff;
 	m_rom_access_ctrl = 0;
 	m_ram_access_ctrl = 0;
 	m_external_map_ctrl = 0;
@@ -384,6 +391,15 @@ TIMER_CALLBACK_MEMBER(xavix_soc_device::reset_changed)
 u8 xavix_soc_device::code_r(offs_t address)
 {
 	return external_access(address) ? m_external_code_read_cb(address & 0x7fffff) : m_lowbus.read_byte(address & 0x7fff);
+}
+
+u8 xavix_soc_device::dma_source_r(offs_t address)
+{
+	// Original XaviX samples the last external byte for low-bus sources.
+	// TODO: Account for tile fetches that replace it during a transfer.
+	if (external_access(address))
+		m_external_data = m_external_data_read_cb(address);
+	return m_external_data;
 }
 
 void xavix_soc_device::program_ram_w(offs_t offset, u8 data)

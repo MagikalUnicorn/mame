@@ -8,8 +8,9 @@
     destination write is retained separately from the source-read phase.
 
     Original XaviX ROM transfers take the programmed read time plus two
-    master clocks per byte. The split between read and write is inferred.
-    Other transfers retain the approximate four clocks per phase.
+    master clocks per byte. Uncontended low-bus transfers take six clocks
+    per byte. The split between read and write is inferred. Later
+    generations retain the approximate four clocks per phase.
 
     TODO:
     - Model bus bursts and contention.
