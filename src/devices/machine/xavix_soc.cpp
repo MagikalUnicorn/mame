@@ -403,10 +403,12 @@ u8 xavix_soc_device::sample_external_data(u8 clocks, u8 data)
 
 u8 xavix_soc_device::dma_source_r(offs_t address)
 {
+	u8 const clocks = external_read_clocks(address, 2);
+	if (clocks)
+		return sample_external_data(clocks, m_external_data_read_cb(address));
+
 	// Original XaviX samples the last external byte for low-bus sources.
-	// TODO: Account for tile fetches that replace it during a transfer.
-	if (external_access(address))
-		m_external_data = m_external_data_read_cb(address);
+	// TODO: Account for tile and sound fetches that replace it during a transfer.
 	return m_external_data;
 }
 
