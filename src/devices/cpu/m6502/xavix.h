@@ -227,11 +227,6 @@ protected:
 	void inc_codebank_stack_pointer();
 	uint8_t read_codebank_stack(uint32_t addr);
 
-	// Original XaviX software can change S independently before returning from a far call or interrupt.
-	// The emulated bank stack preserves that nesting; its physical implementation is unconfirmed.
-	uint8_t m_codebank_stack[0x100];
-	uint8_t m_codebank_stack_pointer;
-
 	uint8_t read_stack(uint32_t addr);
 	void write_stack(uint32_t addr, uint8_t val);
 
@@ -250,6 +245,12 @@ protected:
 private:
 	u8 finish_read(u32 address, u8 data);
 	void add_wait_clocks(u8 clocks);
+
+	// Original XaviX software can change S independently of the return bank.
+	// Nested CALLF and BRK instructions share a 16-entry circular stack.
+	static constexpr u8 CODEBANK_STACK_MASK = 0x0f;
+	u8 m_codebank_stack[CODEBANK_STACK_MASK + 1];
+	u8 m_codebank_stack_pointer;
 
 	u8 const m_clock_divider;
 	devcb_read8 m_external_read_clocks_cb;

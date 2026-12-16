@@ -18,8 +18,7 @@
     SSD 98 PL7351-181
 
     TODO:
-    - Confirm the physical bank-stack arrangement used by far calls and
-      interrupts.
+    - Verify bank-stack wraparound on hardware IRQ and NMI entry.
 
 ***************************************************************************/
 
@@ -103,8 +102,11 @@ void xavix_device::device_start()
 
 	save_item(NAME(m_databank));
 	save_item(NAME(m_codebank));
-	save_item(NAME(m_codebank_stack));
-	save_item(NAME(m_codebank_stack_pointer));
+	if (m_use_separate_codebank_stack)
+	{
+		save_item(NAME(m_codebank_stack));
+		save_item(NAME(m_codebank_stack_pointer));
+	}
 	if (!m_external_read_clocks_cb.isunset() || !m_lowbus_wait_cb.isunset())
 		save_item(NAME(m_external_clock_remainder));
 }
@@ -112,8 +114,11 @@ void xavix_device::device_start()
 void xavix_device::device_reset()
 {
 	m_external_clock_remainder = 0;
-	m_codebank_stack_pointer = 0xff;
-	std::ranges::fill(m_codebank_stack, 0x00);
+	if (m_use_separate_codebank_stack)
+	{
+		m_codebank_stack_pointer = CODEBANK_STACK_MASK;
+		std::ranges::fill(m_codebank_stack, 0x00);
+	}
 
 	set_codebank(0);
 	set_databank(0);
@@ -143,7 +148,7 @@ void xavix_device::write_codebank_stack(uint32_t addr, uint8_t data)
 {
 	if (m_use_separate_codebank_stack)
 	{
-		m_codebank_stack[m_codebank_stack_pointer & 0xff] = data;
+		m_codebank_stack[m_codebank_stack_pointer] = data;
 	}
 	else
 	{
@@ -155,7 +160,7 @@ void xavix_device::dec_codebank_stack_pointer()
 {
 	if (m_use_separate_codebank_stack)
 	{
-		m_codebank_stack_pointer--;
+		m_codebank_stack_pointer = (m_codebank_stack_pointer - 1) & CODEBANK_STACK_MASK;
 	}
 	else
 	{
@@ -167,7 +172,7 @@ void xavix_device::inc_codebank_stack_pointer()
 {
 	if (m_use_separate_codebank_stack)
 	{
-		m_codebank_stack_pointer++;
+		m_codebank_stack_pointer = (m_codebank_stack_pointer + 1) & CODEBANK_STACK_MASK;
 	}
 	else
 	{
@@ -179,7 +184,7 @@ uint8_t xavix_device::read_codebank_stack(uint32_t addr)
 {
 	if (m_use_separate_codebank_stack)
 	{
-		return m_codebank_stack[m_codebank_stack_pointer & 0xff];
+		return m_codebank_stack[m_codebank_stack_pointer];
 	}
 	else
 	{
