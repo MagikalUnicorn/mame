@@ -38,6 +38,11 @@ protected:
 
 private:
 	static constexpr std::array<u8, 8> ORIGINAL_RATE_DIVIDERS = { 32, 64, 128, 1, 2, 4, 8, 16 };
+	// One unit per master clock at the slowest rate. Faster rates advance
+	// by multiples of this, preserving fractional periods across rate writes.
+	static constexpr u32 ORIGINAL_PERIOD = 4 * 128;
+	static constexpr u32 ORIGINAL_CONVERSION = 17 * ORIGINAL_PERIOD;
+	static constexpr u32 ORIGINAL_HOLD = ORIGINAL_CONVERSION - ORIGINAL_PERIOD;
 	static constexpr std::array<u16, 8> XAVIX2000_RELOAD_COUNTS = { 511, 1024, 2047, 22, 31, 63, 127, 255 };
 
 	u8 data_r();
@@ -49,6 +54,9 @@ private:
 	void tablet_ctrl_w(u8 data);
 
 	u8 sample_input();
+	u32 original_increment() const;
+	void schedule_original_completion();
+	void advance_original(u64 clocks);
 	u32 clocks_to_completion() const;
 	void advance(u64 clocks);
 	void start_conversion();
