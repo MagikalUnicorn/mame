@@ -46,6 +46,7 @@ xavix_device::xavix_device(const machine_config &mconfig, device_type type, cons
 	m_clock_divider(clock_divider),
 	m_external_read_clocks_cb(*this, 0),
 	m_external_data_cb(*this),
+	m_bus_access_cb(*this),
 	m_lowbus_wait_cb(*this, 0)
 {
 	m_program_config.m_addr_width = 24;
@@ -91,6 +92,7 @@ void xavix_device::device_start()
 	// bind delegates
 	m_interrupt_vector_callback.resolve();
 	m_external_data_cb.resolve();
+	m_bus_access_cb.resolve();
 
 	init();
 
@@ -249,6 +251,9 @@ u8 xavix_device::finish_read(u32 address, u8 data)
 	if (machine().side_effects_disabled() || access_to_be_redone_noclear())
 		return data;
 
+	if (!m_bus_access_cb.isnull())
+		m_bus_access_cb();
+
 	u8 const clocks = m_external_read_clocks_cb(address);
 	if (clocks && !m_external_data_cb.isnull())
 		data = m_external_data_cb(clocks, data);
@@ -367,7 +372,12 @@ void xavix_device::mi_xavix::write_banked(uint32_t adr, uint8_t val)
 	// Sample before the write, which can itself start sprite DMA.
 	bool const wait = !BIT(adr, 23) && !BIT(adr, 15) && m_base->m_lowbus_wait_cb();
 	m_base->write_banked_data_raw(adr, val);
-	if (wait && !m_base->machine().side_effects_disabled() && !m_base->access_to_be_redone_noclear())
+	if (m_base->machine().side_effects_disabled() || m_base->access_to_be_redone_noclear())
+		return;
+
+	if (!m_base->m_bus_access_cb.isnull())
+		m_base->m_bus_access_cb();
+	if (wait)
 		m_base->add_wait_clocks(1);
 }
 

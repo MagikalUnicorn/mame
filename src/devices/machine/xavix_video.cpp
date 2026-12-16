@@ -648,6 +648,13 @@ void xavix_video_device::sprite_dma_ctrl_w(u8 data)
 
 TIMER_CALLBACK_MEMBER(xavix_video_device::sprite_dma_tick)
 {
+	// A CPU access claims one slot. The timer keeps that reservation across save/load.
+	if (param)
+	{
+		m_sprite_dma_timer->adjust(clocks_to_attotime(SPRITE_DMA_BYTE_CLOCKS));
+		return;
+	}
+
 	// Finish displayed rows before changing sprite RAM; mapped source reads
 	// may return through video registers, whose readback must not advance DMA.
 	screen().update_partial(screen().vpos());

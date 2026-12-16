@@ -39,6 +39,7 @@ public:
 	virtual u32 screen_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect);
 	u8 read_low_bus_bypass(u32 address);
 	int sprite_dma_active() const { return (m_sprite_dma_ctrl & SPRITE_DMA_RUN) != 0; }
+	void defer_sprite_dma() { m_sprite_dma_timer->set_param(1); }
 	virtual void vblank();
 
 protected:
@@ -275,7 +276,7 @@ protected:
 
 private:
 	static constexpr int ORIGINAL_PICTURE_DELAY_CLOCKS = 24;
-	// Uncontended master clocks per byte; earlier-chip timing remains unmeasured.
+	// Master clocks per uncontended sprite DMA byte.
 	static constexpr u32 SPRITE_DMA_BYTE_CLOCKS = 2;
 	static const gfx_layout TILE_16X16_2BPP_LAYOUT;
 

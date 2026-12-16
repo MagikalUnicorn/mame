@@ -126,6 +126,7 @@ private:
 	u8 external_map_ctrl_r();
 	void external_map_ctrl_w(u8 data);
 	void refresh_external_bus_ctrl();
+	void cpu_bus_access();
 	u8 internal_arbiter_select_r(offs_t offset);
 	void internal_arbiter_select_w(offs_t offset, u8 data);
 	u8 internal_arbiter_ctrl_r();

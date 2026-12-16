@@ -194,8 +194,9 @@ void xavix_soc_device::device_add_mconfig(machine_config &config)
 	m_maincpu->external_read_clocks_callback().set([this] (offs_t address) { return external_read_clocks(address, 2); });
 	m_maincpu->set_external_data_callback(*this, FUNC(xavix_soc_device::sample_external_data));
 	XAVIX_VIDEO(config, m_video, DERIVED_CLOCK(1, 1));
-	// Internal CPU accesses take four master clocks instead of three during sprite DMA.
-	m_maincpu->lowbus_wait_callback().set(m_video, FUNC(xavix_video_device::sprite_dma_active));
+	// Either condition stretches internal CPU accesses from three to four master clocks.
+	m_maincpu->lowbus_wait_callback().set([this] () -> int { return BIT(m_internal_arbiter_ctrl, 1) || m_video->sprite_dma_active(); });
+	m_maincpu->set_bus_access_callback(*this, FUNC(xavix_soc_device::cpu_bus_access));
 	m_maincpu->set_addrmap(xavix_device::AS_LOW_BUS, *this, &xavix_soc_device::xavix_lowbus_map);
 	configure_common(config, xavix_generation::ORIGINAL);
 	m_dma->source_read_callback().set(FUNC(xavix_soc_device::dma_source_r));
@@ -521,6 +522,15 @@ void xavix_soc_device::refresh_external_bus_ctrl()
 //  Bus Arbitration
 //-------------------------------------------------
 
+void xavix_soc_device::cpu_bus_access()
+{
+	// With bit 1 set, sprite DMA averages one byte per four-clock internal access
+	// and three per eight-clock ROM read. Model one CPU slot per access.
+	// TODO: Verify the first grant and contention at other ROM read lengths.
+	if (BIT(m_internal_arbiter_ctrl, 1) && m_video->sprite_dma_active())
+		m_video->defer_sprite_dma();
+}
+
 u8 xavix_soc_device::internal_arbiter_select_r(offs_t offset)
 {
 	return m_internal_arbiter_select[offset];
@@ -541,7 +551,7 @@ void xavix_soc_device::internal_arbiter_ctrl_w(u8 data)
 {
 	// On Super XaviX, bit 0 is stored without changing bus priority.
 	LOG("%s: internal_arbiter_ctrl_w %02x\n", machine().describe_context(), data);
-	m_internal_arbiter_ctrl = data & 0x01;
+	m_internal_arbiter_ctrl = data & ((type() == XAVIX_SOC) ? 0x03 : 0x01);
 }
 
 u8 xavix_soc_device::external_arbiter_select_r(offs_t offset)
