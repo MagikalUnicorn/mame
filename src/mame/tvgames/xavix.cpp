@@ -2440,7 +2440,9 @@ static INPUT_PORTS_START( ekara )
 	PORT_INCLUDE(xavix)
 
 	PORT_MODIFY("IN0")
-	// The BIOS reads this fixed panel-layout strap; ordinary e-kara units tie it low.
+	// One low sample during startup selects the ten-button panel.
+	// IO0.7 read high in hardware tests, which covered only part of the polling loop.
+	// TODO: Identify what drives the line low.
 	PORT_BIT( 0x80, IP_ACTIVE_HIGH, IPT_UNUSED )
 
 	PORT_MODIFY("IN1")
@@ -2558,7 +2560,7 @@ static INPUT_PORTS_START( epitch )
 	PORT_INCLUDE(ekara)
 
 	PORT_MODIFY("IN0")
-	// e-pitch ties the BIOS panel-layout strap high and has only six switches.
+	// Keeping IO0.7 high throughout startup selects the six-button panel.
 	PORT_BIT( 0x80, IP_ACTIVE_LOW, IPT_UNUSED )
 
 	PORT_MODIFY("EXTRA0")
@@ -5575,7 +5577,7 @@ CONS( 2002,  ekaras,    ekara,    0, xavix_ekara,         ekara,     xavix_ekara
 CONS( 2000,  isinger,   ekara,    0, xavix_isinger,       ekara,     xavix_ekara_state,            empty_init,  "Sonokong / SSD Company Ltd. / D-Gate", "i-Singer (Korea)", 0 )
 // the 'e-kara pro headset' has 3 songs built in for the US release.  The Japanese release of this appears to be called 'e-kara H.S.' and it is unclear if it also has built in songs.  The Canadian box says 'cartridge contains' instead of 'songs included' but is likely a printing error.
 CONS( 2002,  ekaraphs,  ekara,    0, xavix_ekara,         ekara,     xavix_ekara_state,            empty_init,  "Takara / SSD Company Ltd.", "e-kara Pro Headset (US, includes 3 songs)", 0 )
-// e-pitch uses the Japanese e-kara BIOS but ties its panel-layout strap high for the reduced six-button matrix.
+// e-pitch uses the Japanese e-kara BIOS with a six-button matrix.
 CONS( 2003,  epitch,    0,        0, xavix_epitch,        epitch,    xavix_ekara_state,            empty_init,  "Takara / SSD Company Ltd.", "e-pitch (Japan)", MACHINE_NOT_WORKING ) // shows Japanese message without cart
 // e-kara mix was another unit that allowed you to connect to a PC, unlike e-kara web it also functions as a regular device
 CONS( 200?,  ekaramix,  0,        0, xavix_ekara,         ekara,     xavix_ekara_state,            empty_init,  "Takara / SSD Company Ltd.", "e-kara Mix (Japan)", MACHINE_NOT_WORKING )
