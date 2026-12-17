@@ -139,17 +139,20 @@ rgb_t xavix_video_device::pen_color(u16 palette_data)
 rectangle xavix_video_device::arena_effect_area() const
 {
 	// The colour-effects gate applies after composition within picture Y16-239.
-	// A missed trailing comparison extends it to blanking. Equal endpoints have
-	// no full RGB pixel between them.
+	// If the trailing comparison is missed, the gate returns to its preset at counter X256.
 	// TODO: Retain intra-line gate history for live writes and active-display counter reloads.
 
 	bool const side = bool(m_arena_ctrl & ARENA_SIDE);
 	int const first = side ? m_arena_end : m_arena_start;
 	int const second = side ? m_arena_start : m_arena_end;
 	auto const [xoffset, yoffset] = counter_offset();
-	// The fallback follows picture output, not the counter origin or the wider output raster.
-	int const end = (second >= first) ? (second * m_video_hres_scale - xoffset)
-			: (TILEMAP_WRAP_WIDTH * m_video_hres_scale - picture_offset().first);
+	int end = ((second < first) ? TILEMAP_WRAP_WIDTH : second) * m_video_hres_scale - xoffset;
+
+	// Equal comparisons produce a short pulse. It covers one pixel on original
+	// XaviX and the first three of four output samples on SuperXaviX.
+	if (first == second)
+		end += (m_video_hres_scale == 1) ? 1 : 3;
+
 	return rectangle(first * m_video_hres_scale - xoffset, end - 1,
 			PICTURE_FIRST_ROW - yoffset, PICTURE_END_ROW - 1 - yoffset);
 }
