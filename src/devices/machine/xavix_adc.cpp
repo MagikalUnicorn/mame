@@ -99,7 +99,7 @@ void xavix_adc_device::device_reset()
 	// The register copies that output on the next clock. Cold output is zero.
 	m_result_pending = true;
 	m_capture_edge = false;
-	m_last_update_ticks = attotime_to_clocks(machine().time());
+	m_last_update_ticks = current_clock();
 	m_audio_sample.fill(0x80);
 	update_irq();
 	// An initial conversion supplies the result that epo_quiz polls at boot.
@@ -247,9 +247,18 @@ TIMER_CALLBACK_MEMBER(xavix_adc_device::original_conversion_complete)
 	update_irq();
 }
 
+u64 xavix_adc_device::current_clock() const
+{
+	// Round original XaviX CPU accesses to the nearest master clock. Truncation
+	// can lose a divider edge when a conversion straddles a whole second.
+	if (m_generation == xavix_generation::ORIGINAL)
+		return (attotime_to_clocks(machine().time() * 2) + 1) / 2;
+	return attotime_to_clocks(machine().time());
+}
+
 void xavix_adc_device::synchronize()
 {
-	u64 const now = attotime_to_clocks(machine().time());
+	u64 const now = current_clock();
 	// A CPU register access can precede a timer callback that already ran a
 	// few clocks ahead. Keep the synchronized position monotonic.
 	if (now > m_last_update_ticks)

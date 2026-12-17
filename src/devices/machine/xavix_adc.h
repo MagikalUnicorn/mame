@@ -50,6 +50,7 @@ private:
 	void tablet_ctrl_w(u8 data);
 
 	u8 sample_input();
+	u64 current_clock() const;
 	u32 original_half_period(u8 rate) const;
 	void schedule_original_completion();
 	void advance_original(u64 clocks);
