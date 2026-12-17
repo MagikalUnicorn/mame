@@ -293,12 +293,6 @@ void xavix_soc_device::set_data_address_mask(u32 mask)
 	m_maincpu.lookup()->set_data_address_mask(mask);
 }
 
-void xavix_soc_device::configure_screen()
-{
-	m_video.lookup()->set_screen(m_screen);
-	m_video.lookup()->vblank_callback().set(*this, FUNC(xavix_soc_device::vblank_w));
-}
-
 void xavix_soc_device::device_start()
 {
 	m_maincpu->space(xavix_device::AS_LOW_BUS).specific(m_lowbus);
@@ -473,12 +467,6 @@ u8 xavix_soc_device::lightgun_r(offs_t offset)
 u8 xavix_soc_device::lightgun2_r(offs_t offset)
 {
 	return m_lightgun_read_cb(offset + 4);
-}
-
-void xavix_soc_device::vblank_w(int state)
-{
-	if (state)
-		m_video->vblank();
 }
 
 u32 xavix_soc_device::screen_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect)

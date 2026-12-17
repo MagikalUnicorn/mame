@@ -51,7 +51,6 @@ public:
 	fetch_demand scanline_fetches() const;
 	int sprite_dma_active() const { return (m_sprite_dma_ctrl & SPRITE_DMA_RUN) != 0; }
 	void defer_sprite_dma(u32 clocks) { m_sprite_dma_timer->set_param(std::max(SPRITE_DMA_BYTE_CLOCKS, clocks)); }
-	virtual void vblank();
 
 protected:
 	static constexpr int RASTER_REFERENCE_DELAY_CLOCKS = 8;
@@ -239,6 +238,7 @@ protected:
 	void draw_picture(screen_device &screen, const rectangle &cliprect);
 	void draw_output(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect);
 	virtual void raster_end() { }
+	void raise_vblank_nmi();
 	picture_event_delays predict_picture_delays(u32 events) const;
 	virtual void schedule_picture_irqs();
 
@@ -278,6 +278,7 @@ protected:
 	video_counters m_video_counters;
 	u64 m_video_counter_ticks;
 	emu_timer *m_video_counter_timer;
+	emu_timer *m_picture_nmi_timer;
 	u8 m_color_effect[3];
 	u32 m_video_noise_state;
 	u8 m_video_noise_feedback[3];
@@ -360,6 +361,7 @@ private:
 	u32 video_noise_state() const;
 
 	TIMER_CALLBACK_MEMBER(raster_vblank);
+	TIMER_CALLBACK_MEMBER(fixed_picture_nmi);
 	std::pair<int, int> fixed_raster_offset(int delay_clocks) const;
 	void pixel_decoder_ctrl_w(u8 data);
 	template <typename Visitor> u32 for_each_tile(int layer, int first, int last, Visitor &&visit) const;
@@ -401,8 +403,6 @@ public:
 
 	virtual void map(address_map &map) override ATTR_COLD;
 	virtual u32 screen_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect) override;
-	// The picture NMI is timed independently of the presentation screen.
-	virtual void vblank() override { }
 
 protected:
 	// device_t implementation
@@ -538,7 +538,6 @@ private:
 	std::array<bitmap_row, 0x200> m_bitmap_rows;
 	video_timing m_video_timing;
 	bitmap_rgb32 m_output_bitmap;
-	emu_timer *m_picture_nmi_timer;
 	emu_timer *m_video_field_timer;
 	bool m_video_field_phase;
 	u8 m_graphics_mode;

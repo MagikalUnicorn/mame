@@ -60,6 +60,7 @@ xavix_video_device::xavix_video_device(const machine_config &mconfig, device_typ
 	, m_segment_regs(*this, "segment_regs")
 	, m_sprite_dma_source_mask(type == XAVIX_VIDEO ? 0x3fff : 0x7fff) // TODO: Confirm the source width on XaviX2000.
 	, m_video_standard(video_standard::NTSC)
+	, m_picture_nmi_timer(nullptr)
 	, m_video_hres_scale(video_hres_scale)
 	, m_gfx_region(*this, finder_base::DUMMY_TAG)
 	, m_noise_mode(noise)
@@ -226,6 +227,15 @@ void xavix_video_device::device_start()
 	m_vblank_start_timer = timer_alloc(FUNC(xavix_video_device::raster_vblank), this);
 	m_vblank_end_timer = timer_alloc(FUNC(xavix_video_device::raster_vblank), this);
 	m_vblank_start_timer->adjust(screen().time_until_pos(0), 1);
+
+	if (type() == XAVIX_VIDEO && m_video_standard == video_standard::NTSC)
+	{
+		// The NMI follows the last active pixel in raster counter coordinates.
+		auto const [xoffset, yoffset] = counter_offset();
+		m_picture_nmi_timer = timer_alloc(FUNC(xavix_video_device::fixed_picture_nmi), this);
+		attotime const start = screen().time_until_pos(PICTURE_END_ROW - 1 - yoffset, TILEMAP_WRAP_WIDTH - xoffset);
+		m_picture_nmi_timer->adjust(start, 0, screen().frame_period());
+	}
 
 	save_item(NAME(m_raster_visible.min_x));
 	save_item(NAME(m_raster_visible.max_x));

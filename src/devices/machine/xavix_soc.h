@@ -39,7 +39,7 @@ public:
 	template <typename T> void set_screen(T &&tag)
 	{
 		m_screen.set_tag(std::forward<T>(tag));
-		configure_screen();
+		m_video.lookup()->set_screen(m_screen);
 	}
 	template <typename T> void set_palette(T &&tag) { m_video.lookup()->set_palette(std::forward<T>(tag)); }
 	template <typename T> void set_gfx_region(T &&tag) { m_video.lookup()->set_gfx_region(std::forward<T>(tag)); }
@@ -105,7 +105,6 @@ protected:
 private:
 	static constexpr u32 BACKUP_RAM_SIZE = 0x1000;
 
-	void configure_screen() ATTR_COLD;
 	void xavix_map(address_map &map) ATTR_COLD;
 	void xavix_extbus_map(address_map &map) ATTR_COLD;
 	// High banks are external throughout the 64 KiB window; low banks split at 0x8000.
@@ -116,7 +115,6 @@ private:
 	void program_ram_w(offs_t offset, u8 data);
 	u8 read_low_bus_bypass(u32 address);
 	TIMER_CALLBACK_MEMBER(reset_changed);
-	void vblank_w(int state);
 	u8 lightgun_r(offs_t offset);
 	u8 lightgun2_r(offs_t offset);
 	u8 rom_access_ctrl_r();

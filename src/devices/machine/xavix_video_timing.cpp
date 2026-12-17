@@ -95,6 +95,10 @@ TIMER_CALLBACK_MEMBER(xavix_video_device::raster_vblank)
 		configure_raster(screen().width(), screen().height(), m_raster_visible, screen().frame_period());
 		// A full-height field has coincident electrical blanking edges.
 		m_vblank_end_timer->adjust(m_raster_visible.top() ? screen().time_until_pos(m_raster_visible.top()) : attotime::zero, 0);
+
+		// TODO: Measure the picture NMI position on PAL XaviX and XaviX2000.
+		if (!m_picture_nmi_timer)
+			raise_vblank_nmi();
 	}
 	m_vblank_cb(param);
 }
@@ -435,7 +439,7 @@ TIMER_CALLBACK_MEMBER(superxavix_video_device::picture_nmi)
 	// TODO: Align partial updates with the picture counters rather than the approximate raster origin.
 	update_bitmap_rows(screen().vpos());
 	screen().update_partial(screen().visible_area().bottom());
-	xavix_video_device::vblank();
+	raise_vblank_nmi();
 	m_picture_nmi_timer->adjust(predict_picture_delays(PREDICT_NMI).nmi);
 }
 
@@ -492,14 +496,20 @@ u8 superxavix_video_device::video_status_r()
 	return (m_video_standard == video_standard::PAL) ? 0x90 : 0x00;
 }
 
-void xavix_video_device::vblank()
+TIMER_CALLBACK_MEMBER(xavix_video_device::fixed_picture_nmi)
+{
+	// Finish this field before the handler can replace tile or sprite data.
+	screen().update_partial(screen().vpos());
+	raise_vblank_nmi();
+}
+
+void xavix_video_device::raise_vblank_nmi()
 {
 	if (m_video_ctrl & VIDEO_VBLANK_NMI_ENABLE)
 	{
 		m_nmi_cb(1);
 		m_video_ctrl |= VIDEO_VBLANK_NMI_PENDING;
 	}
-
 }
 
 u8 xavix_video_device::video_ctrl_r()
