@@ -256,7 +256,7 @@ private:
 	u8 const m_clock_divider;
 	devcb_read8 m_external_read_clocks_cb;
 	device_delegate<u8 (u8 clocks, u8 data)> m_external_data_cb;
-	device_delegate<void ()> m_bus_access_cb;
+	device_delegate<u8 (u32 address, u8 read_clocks)> m_bus_access_cb;
 	devcb_read_line m_lowbus_wait_cb;
 	u8 m_external_clock_remainder;
 };

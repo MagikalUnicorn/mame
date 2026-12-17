@@ -21,6 +21,8 @@ public:
 	void map(address_map &map) ATTR_COLD;
 	template <typename T> void set_host_space(T &&tag, int spacenum) { m_host_space.set_tag(std::forward<T>(tag), spacenum); }
 
+	void synchronize();
+
 protected:
 	// device_t implementation
 	virtual void device_start() override ATTR_COLD;
@@ -221,7 +223,6 @@ private:
 	void irq_status_w(u8 data);
 	u8 dac_control_r();
 	void dac_control_w(u8 data);
-	void synchronize();
 	void update_descriptor_tap();
 	void update_irq();
 

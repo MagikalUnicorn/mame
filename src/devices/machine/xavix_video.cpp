@@ -45,6 +45,7 @@ xavix_video_device::xavix_video_device(const machine_config &mconfig, device_typ
 	, device_video_interface(mconfig, *this)
 	, device_gfx_interface(mconfig, *this)
 	, m_video_read_cb(*this)
+	, m_tilemap_enable_cb(*this)
 	, m_irq_cb(*this)
 	, m_nmi_cb(*this)
 	, m_vblank_cb(*this)
@@ -193,6 +194,7 @@ void xavix_video_device::device_start()
 {
 	decode_graphics();
 	m_video_read_cb.resolve();
+	m_tilemap_enable_cb.resolve_safe();
 	screen().register_screen_bitmap(m_pen_bitmap);
 	m_color_effect_palette = std::make_unique<pen_t[]>(palette().entries() * COLOR_EFFECT_NOISE_LEVELS);
 
@@ -743,9 +745,14 @@ void xavix_video_device::tilemap_regs_w(offs_t offset, u8 data, u8 mem_mask)
 	static_assert(Layer < 2);
 	auto &regs = Layer ? m_tilemap2_regs : m_tilemap1_regs;
 	data = ((regs[offset] & ~mem_mask) | (data & mem_mask)) & TILEMAP_REGISTER_MASK[offset];
-	if (regs[offset] != data)
+	u8 const changed = regs[offset] ^ data;
+	if (changed)
+	{
 		screen().update_partial(screen().vpos());
-	regs[offset] = data;
+		regs[offset] = data;
+		if ((offset == TILEMAP_CTRL) && (changed & TILEMAP_ENABLE))
+			m_tilemap_enable_cb();
+	}
 }
 
 

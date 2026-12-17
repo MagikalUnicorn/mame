@@ -25,11 +25,20 @@ public:
 	// TODO: Confirm PAL-M and PAL-N selection and status encoding on applicable hardware.
 	enum class video_standard : u8 { NTSC, PAL_M, PAL_N, PAL };
 
+	struct fetch_demand
+	{
+		u32 map_reads;
+		u32 tile_bytes;
+		u32 sprite_bytes;
+		u32 sprite_rows;
+	};
+
 	xavix_video_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock);
 
 	void set_video_standard(video_standard standard) { m_video_standard = standard; }
 	template <typename T> void set_gfx_region(T &&tag) { m_gfx_region.set_tag(std::forward<T>(tag)); }
 	template <typename... T> void set_video_read_callback(T &&... args) { m_video_read_cb.set(std::forward<T>(args)...); }
+	template <typename... T> void set_tilemap_enable_callback(T &&... args) { m_tilemap_enable_cb.set(std::forward<T>(args)...); }
 	auto irq_callback() { return m_irq_cb.bind(); }
 	auto nmi_callback() { return m_nmi_cb.bind(); }
 	auto vblank_callback() { return m_vblank_cb.bind(); }
@@ -38,6 +47,7 @@ public:
 	virtual void map(address_map &map) ATTR_COLD;
 	virtual u32 screen_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect);
 	u8 read_low_bus_bypass(u32 address);
+	fetch_demand scanline_fetches() const;
 	int sprite_dma_active() const { return (m_sprite_dma_ctrl & SPRITE_DMA_RUN) != 0; }
 	void defer_sprite_dma() { m_sprite_dma_timer->set_param(1); }
 	virtual void vblank();
@@ -231,6 +241,7 @@ protected:
 	virtual void schedule_picture_irqs();
 
 	device_delegate<u8 (u32)> m_video_read_cb;
+	device_delegate<void ()> m_tilemap_enable_cb;
 	devcb_write_line m_irq_cb;
 	devcb_write_line m_nmi_cb;
 	devcb_write_line m_vblank_cb;
@@ -293,6 +304,9 @@ private:
 		int palette;
 		int priority;
 		pixel_layout layout;
+
+		offs_t row_address(int line) const;
+		u32 external_bytes(int line) const;
 	};
 
 	struct sprite_data
@@ -345,9 +359,12 @@ private:
 	TIMER_CALLBACK_MEMBER(raster_vblank);
 	std::pair<int, int> fixed_raster_offset(int delay_clocks) const;
 	void pixel_decoder_ctrl_w(u8 data);
+	template <typename Visitor> u32 for_each_tile(int layer, int first, int last, Visitor &&visit) const;
 	void draw_tilemap(const rectangle &cliprect, int layer);
 	u32 graphics_address(graphics_source source, u8 mode, u32 entry, u32 tile_bytes) const;
 	void decode_inline_header(tile_data &tile);
+	int sprite_centre_y(int i) const;
+	sprite_data decode_sprite(int i) const;
 	void draw_sprites(const rectangle &cliprect);
 	void draw_tile_line(const rectangle &cliprect, const tile_data &tile, int xpos, int ypos, int line, int xoffset);
 

@@ -126,7 +126,10 @@ private:
 	u8 external_map_ctrl_r();
 	void external_map_ctrl_w(u8 data);
 	void refresh_external_bus_ctrl();
-	void cpu_bus_access();
+	u8 sound_data_r(offs_t address);
+	TIMER_CALLBACK_MEMBER(bus_scanline);
+	void update_bus_demand();
+	u8 cpu_bus_access(u32 address, u8 read_clocks);
 	u8 internal_arbiter_select_r(offs_t offset);
 	void internal_arbiter_select_w(offs_t offset, u8 data);
 	u8 internal_arbiter_ctrl_r();
@@ -161,6 +164,15 @@ private:
 	address_map_constructor m_external_map;
 
 	u8 m_external_data;
+	emu_timer *m_bus_timer;
+	u32 m_line_clocks;
+	u32 m_sound_reads;
+	u32 m_line_sound_reads;
+	u32 m_tilemap_reads;
+	u32 m_external_reads;
+	u32 m_internal_phase;
+	u32 m_external_phase;
+	bool m_last_external_read;
 	u8 m_rom_access_ctrl;
 	u8 m_ram_access_ctrl;
 	u8 m_external_map_ctrl;

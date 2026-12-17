@@ -70,6 +70,7 @@ xavix_soc_device::xavix_soc_device(const machine_config &mconfig, device_type ty
 	, m_external_code_read_cb(*this)
 	, m_external_data_read_cb(*this)
 	, m_external_map_device(nullptr)
+	, m_bus_timer(nullptr)
 {
 }
 
@@ -194,11 +195,13 @@ void xavix_soc_device::device_add_mconfig(machine_config &config)
 	m_maincpu->external_read_clocks_callback().set([this] (offs_t address) { return external_read_clocks(address, 2); });
 	m_maincpu->set_external_data_callback(*this, FUNC(xavix_soc_device::sample_external_data));
 	XAVIX_VIDEO(config, m_video, DERIVED_CLOCK(1, 1));
+	m_video->set_tilemap_enable_callback(*this, FUNC(xavix_soc_device::update_bus_demand));
 	// Either condition stretches internal CPU accesses from three to four master clocks.
 	m_maincpu->lowbus_wait_callback().set([this] () -> int { return BIT(m_internal_arbiter_ctrl, 1) || m_video->sprite_dma_active(); });
 	m_maincpu->set_bus_access_callback(*this, FUNC(xavix_soc_device::cpu_bus_access));
 	m_maincpu->set_addrmap(xavix_device::AS_LOW_BUS, *this, &xavix_soc_device::xavix_lowbus_map);
 	configure_common(config, xavix_generation::ORIGINAL);
+	m_sound->sample_read_callback().set(FUNC(xavix_soc_device::sound_data_r));
 	m_dma->source_read_callback().set(FUNC(xavix_soc_device::dma_source_r));
 	// Low-address transfers take six master clocks per byte, including the two-clock write.
 	m_dma->source_read_clocks_callback().set([this] (offs_t address) { return external_access(address) ? external_read_clocks(address, 2) : 4; });
@@ -211,6 +214,7 @@ void xavix2000_soc_device::device_add_mconfig(machine_config &config)
 	XAVIX2000_VIDEO(config, m_video, DERIVED_CLOCK(1, 1));
 	m_maincpu->set_addrmap(xavix_device::AS_LOW_BUS, *this, &xavix2000_soc_device::xavix_lowbus_map);
 	configure_common(config, xavix_generation::XAVIX_2000);
+	m_sound->sample_read_callback().set(*this, FUNC(xavix_soc_device::read_banked_data_bypass));
 	m_dma->source_read_callback().set(*this, FUNC(xavix_soc_device::read_banked_data_bypass));
 }
 
@@ -220,6 +224,7 @@ void superxavix_soc_device::device_add_mconfig(machine_config &config)
 	SUPERXAVIX_VIDEO(config, m_video, DERIVED_CLOCK(1, 1));
 	cpu.set_addrmap(xavix_device::AS_LOW_BUS, *this, &superxavix_soc_device::superxavix_lowbus_map);
 	configure_common(config, xavix_generation::SUPER_XAVIX);
+	m_sound->sample_read_callback().set(*this, FUNC(xavix_soc_device::read_banked_data_bypass));
 	m_dma->source_read_callback().set(*this, FUNC(xavix_soc_device::read_banked_data_bypass));
 
 	SUPERXAVIX_PIO(config, m_pio);
@@ -261,7 +266,6 @@ void xavix_soc_device::configure_common(machine_config &config, xavix_generation
 	m_dma->irq_callback().set(m_intc, FUNC(xavix_intc_device::irq_w<xavix_intc_device::IRQ_DMA>));
 
 	XAVIX_SOUND(config, m_sound, DERIVED_CLOCK(1, 1));
-	m_sound->sample_read_callback().set(*this, FUNC(xavix_soc_device::read_banked_data_bypass));
 	m_sound->set_addrmap(AS_PROGRAM, address_map_constructor(
 		[this] (address_map &map) { map(0x0000, 0x3fff).ram().share(m_mainram); },
 		"sound_descriptors"));
@@ -315,7 +319,18 @@ void xavix_soc_device::device_start()
 	m_watchdog_tap = m_maincpu->space(xavix_device::AS_LOW_BUS).install_readwrite_tap(0x7a00, 0x7a01, "watchdog_ports", service, service);
 
 	if (type() == XAVIX_SOC)
+	{
+		m_bus_timer = timer_alloc(FUNC(xavix_soc_device::bus_scanline), this);
 		save_item(NAME(m_external_data));
+		save_item(NAME(m_line_clocks));
+		save_item(NAME(m_sound_reads));
+		save_item(NAME(m_line_sound_reads));
+		save_item(NAME(m_tilemap_reads));
+		save_item(NAME(m_external_reads));
+		save_item(NAME(m_internal_phase));
+		save_item(NAME(m_external_phase));
+		save_item(NAME(m_last_external_read));
+	}
 	save_item(NAME(m_rom_access_ctrl));
 	save_item(NAME(m_ram_access_ctrl));
 	save_item(NAME(m_external_map_ctrl));
@@ -342,6 +357,18 @@ void superxavix_soc_device::device_start()
 void xavix_soc_device::device_reset()
 {
 	m_external_data = 0xff;
+	if (m_bus_timer)
+	{
+		m_sound_reads = 0;
+		m_line_sound_reads = 0;
+		m_tilemap_reads = 0;
+		m_external_reads = 0;
+		m_internal_phase = 0;
+		m_external_phase = 0;
+		m_last_external_read = false;
+		m_line_clocks = (attotime_to_clocks(m_screen->scan_period() * 2) + 1) / 2;
+		m_bus_timer->adjust(m_screen->time_until_pos((m_screen->vpos() + 1) % m_screen->height()), 0, m_screen->scan_period());
+	}
 	m_rom_access_ctrl = 0;
 	m_ram_access_ctrl = 0;
 	m_external_map_ctrl = 0;
@@ -522,13 +549,80 @@ void xavix_soc_device::refresh_external_bus_ctrl()
 //  Bus Arbitration
 //-------------------------------------------------
 
-void xavix_soc_device::cpu_bus_access()
+u8 xavix_soc_device::sound_data_r(offs_t address)
+{
+	if (external_access(address))
+		++m_sound_reads;
+	return read_banked_data_bypass(address);
+}
+
+TIMER_CALLBACK_MEMBER(xavix_soc_device::bus_scanline)
+{
+	// Use the last line's sample and envelope reads, including muted voices.
+	m_sound->synchronize();
+	m_line_sound_reads = std::exchange(m_sound_reads, 0);
+	update_bus_demand();
+}
+
+void xavix_soc_device::update_bus_demand()
+{
+	// Layer enables can change part way through a line. Count requests even
+	// when the host skips drawing the field.
+	auto const fetches = m_video->scanline_fetches();
+	m_tilemap_reads = fetches.map_reads;
+
+	// On original XaviX a one-byte sprite row costs about three tile bytes.
+	// Approximate the excess as setup per row.
+	m_external_reads = m_line_sound_reads + fetches.tile_bytes + fetches.sprite_bytes + 2 * fetches.sprite_rows;
+}
+
+u8 xavix_soc_device::cpu_bus_access(u32 address, u8 read_clocks)
 {
 	// With bit 1 set, sprite DMA averages one byte per four-clock internal access
 	// and three per eight-clock ROM read. Model one CPU slot per access.
 	// TODO: Verify the first grant and contention at other ROM read lengths.
 	if (BIT(m_internal_arbiter_ctrl, 1) && m_video->sprite_dma_active())
 		m_video->defer_sprite_dma();
+
+	bool const consecutive = std::exchange(m_last_external_read, read_clocks != 0);
+	if (!external_access(address))
+	{
+		// RAM loops lose about one master clock per tilemap plane read.
+		// Assume this fits within any wait already imposed by sprite DMA or $7810.
+		m_internal_phase += xavix_device::CLOCK_DIVIDER * m_tilemap_reads;
+		if (m_internal_phase >= m_line_clocks)
+		{
+			m_internal_phase -= m_line_clocks;
+			return 1;
+		}
+	}
+	else if (m_external_reads && (read_clocks > 4))
+	{
+		// Estimate contention over a scanline in 16.16 master clocks.
+		// TODO: Measure mixed transfer lengths and the two shortest settings.
+		u32 const length = read_clocks - 2;
+		u32 const occupied = std::min(m_line_clocks, m_external_reads * length);
+		if (consecutive)
+		{
+			// Sustained ROM reads lose about 2/3/4 clocks per competing
+			// request at lengths 4/5/6. Two clocks can overlap CPU turnaround
+			// unless another request is queued. Limit the estimate to one
+			// intervening transfer per CPU read.
+			u32 const queued = 2 * m_external_reads * occupied / m_line_clocks;
+			u32 const busy = std::min(m_line_clocks / 2, m_external_reads * (length - 2) + queued);
+			m_external_phase += read_clocks * ((busy << 16) / (m_line_clocks - busy));
+		}
+		else
+		{
+			// An isolated read waits for an average of (length + 1) / 2
+			// clocks if the bus is occupied.
+			m_external_phase += (occupied * (length + 1) << 15) / m_line_clocks;
+		}
+		u8 const wait = m_external_phase >> 16;
+		m_external_phase &= 0xffff;
+		return wait;
+	}
+	return 0;
 }
 
 u8 xavix_soc_device::internal_arbiter_select_r(offs_t offset)
@@ -538,7 +632,7 @@ u8 xavix_soc_device::internal_arbiter_select_r(offs_t offset)
 
 void xavix_soc_device::internal_arbiter_select_w(offs_t offset, u8 data)
 {
-	// TODO: Apply slot priorities when internal bus contention is modeled.
+	// TODO: Determine how the programmed priorities affect individual grants.
 	m_internal_arbiter_select[offset] = data & 0x03;
 }
 
@@ -561,7 +655,7 @@ u8 xavix_soc_device::external_arbiter_select_r(offs_t offset)
 
 void xavix_soc_device::external_arbiter_select_w(offs_t offset, u8 data)
 {
-	// TODO: Apply slot priorities when external bus contention is modeled.
+	// TODO: Determine how the programmed priorities affect individual grants.
 	m_external_arbiter_select[offset] = data & 0x03;
 }
 

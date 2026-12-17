@@ -142,8 +142,9 @@ offs_t xavix_device::pc_to_external(u16 pc)
 
 u32 xavix_device::execute_max_cycles() const noexcept
 {
-	// At most four CPU cycles per read, including a carried fraction (10/3 or 8/2).
-	return m6502_device::execute_max_cycles() * 4;
+	// Allow one competing transfer on original XaviX (20/3), including
+	// the fraction carried from the previous access. XaviX2000 uses 8/2.
+	return m6502_device::execute_max_cycles() * (m_bus_access_cb.isnull() ? 4 : 7);
 }
 
 void xavix_device::write_codebank_stack(uint32_t addr, uint8_t data)
@@ -251,17 +252,17 @@ u8 xavix_device::finish_read(u32 address, u8 data)
 	if (machine().side_effects_disabled() || access_to_be_redone_noclear())
 		return data;
 
-	if (!m_bus_access_cb.isnull())
-		m_bus_access_cb();
-
 	u8 const clocks = m_external_read_clocks_cb(address);
+	u8 wait = m_bus_access_cb.isnull() ? 0 : m_bus_access_cb(address, clocks);
 	if (clocks && !m_external_data_cb.isnull())
 		data = m_external_data_cb(clocks, data);
 
 	if (clocks > m_clock_divider)
-		add_wait_clocks(clocks - m_clock_divider);
+		wait += clocks - m_clock_divider;
 	else if (!clocks && m_lowbus_wait_cb())
-		add_wait_clocks(1);
+		wait = 1;
+	if (wait)
+		add_wait_clocks(wait);
 	return data;
 }
 
@@ -375,9 +376,8 @@ void xavix_device::mi_xavix::write_banked(uint32_t adr, uint8_t val)
 	if (m_base->machine().side_effects_disabled() || m_base->access_to_be_redone_noclear())
 		return;
 
-	if (!m_base->m_bus_access_cb.isnull())
-		m_base->m_bus_access_cb();
-	if (wait)
+	u8 const extra = m_base->m_bus_access_cb.isnull() ? 0 : m_base->m_bus_access_cb(adr, 0);
+	if (wait || extra)
 		m_base->add_wait_clocks(1);
 }
 

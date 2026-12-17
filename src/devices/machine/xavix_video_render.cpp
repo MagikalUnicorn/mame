@@ -362,12 +362,13 @@ void xavix_video_device::decode_inline_header(tile_data &tile)
 	}
 }
 
-void xavix_video_device::draw_tilemap(const rectangle &cliprect, int layer)
+template <typename Visitor>
+u32 xavix_video_device::for_each_tile(int layer, int first, int last, Visitor &&visit) const
 {
 	u8 const *const regs = layer ? m_tilemap2_regs : m_tilemap1_regs;
 	// Bit 7 gates the entire layer.
 	if (!(regs[TILEMAP_CTRL] & TILEMAP_ENABLE))
-		return;
+		return 0;
 
 	u8 const format = regs[TILEMAP_FORMAT];
 	u8 const mode = regs[TILEMAP_CTRL] & 0x07;
@@ -387,12 +388,13 @@ void xavix_video_device::draw_tilemap(const rectangle &cliprect, int layer)
 
 	int const scroll_x = regs[TILEMAP_SCROLL_X];
 	int const scroll_y = regs[TILEMAP_SCROLL_Y];
-	auto const [xoffset, yoffset] = picture_offset();
+	int const yoffset = picture_offset().second;
 	LOGMASKED(LOG_TILEMAP, "[tilemap] layer=%d pages=%02x/%02x/%02x format=%02x scroll=%02x,%02x palette=%02x control=%02x\n",
 			layer, regs[TILEMAP_PLANE_LOW], regs[TILEMAP_PLANE_MIDDLE], regs[TILEMAP_PLANE_HIGH], format,
 			regs[TILEMAP_SCROLL_X], regs[TILEMAP_SCROLL_Y], regs[TILEMAP_PALETTE_PRIORITY], regs[TILEMAP_CTRL]);
 
-	for (int line = cliprect.top(); line <= cliprect.bottom(); ++line)
+	u32 plane_reads = 0;
+	for (int line = first; line <= last; ++line)
 	{
 		int const source_line = (line + yoffset) & 0x01ff;
 		int const source_y = (source_line + scroll_y) & (TILEMAP_WRAP_HEIGHT - 1);
@@ -408,8 +410,9 @@ void xavix_video_device::draw_tilemap(const rectangle &cliprect, int layer)
 		for (int tile_column = 0; tile_column < map_columns; tile_column++)
 		{
 			int const tile_index = (tile_row * map_columns) + tile_column;
-			auto const read_plane = [this, tile_index] (u8 page)
+			auto const read_plane = [this, tile_index, &plane_reads] (u8 page)
 			{
+				++plane_reads;
 				offs_t const address = ((u16(page) << 8) + tile_index) & 0x7fff;
 				return m_video_read_cb(address);
 			};
@@ -463,15 +466,25 @@ void xavix_video_device::draw_tilemap(const rectangle &cliprect, int layer)
 					data.address = (tile & 0x0fff)
 							+ (u32(get_u16le(&m_segment_regs[segment * 2])) << 8);
 				}
-
-				decode_inline_header(data);
 			}
 
-			draw_tile_line(cliprect, data, (tile_column * data.width) + scroll_x, line, tile_line, xoffset);
-			// Tilemap X positions wrap at 256 pixels.
-			draw_tile_line(cliprect, data, ((tile_column * data.width) + scroll_x) - TILEMAP_WRAP_WIDTH, line, tile_line, xoffset);
+			visit(data, (tile_column * data.width) + scroll_x, line, tile_line, use_inline_header);
 		}
 	}
+	return plane_reads;
+}
+
+void xavix_video_device::draw_tilemap(const rectangle &cliprect, int layer)
+{
+	int const xoffset = picture_offset().first;
+	for_each_tile(layer, cliprect.top(), cliprect.bottom(), [this, &cliprect, xoffset] (tile_data &tile, int x, int y, int line, bool header)
+	{
+		if (header)
+			decode_inline_header(tile);
+		draw_tile_line(cliprect, tile, x, y, line, xoffset);
+		// Tilemap X positions wrap at 256 pixels.
+		draw_tile_line(cliprect, tile, x - TILEMAP_WRAP_WIDTH, y, line, xoffset);
+	});
 }
 
 //-------------------------------------------------
@@ -620,12 +633,14 @@ std::pair<int, int> superxavix_video_device::render_offset() const
 //  Sprites and Tile Rows
 //-------------------------------------------------
 
-void xavix_video_device::draw_sprites(const rectangle &cliprect)
+int xavix_video_device::sprite_centre_y(int i) const
 {
-	u8 const mode = m_sprite_address_mode;
-	auto const [xoffset, yoffset] = picture_offset();
-	LOGMASKED(LOG_SPRITES, "[sprite] address mode=%02x\n", mode);
+	// Y is stored in one's-complement form.
+	return s8(m_spriteram[SPRITE_Y + i] ^ 0xff) + 129;
+}
 
+auto xavix_video_device::decode_sprite(int i) const -> sprite_data
+{
 	/* attribute 0 bits
 	   pppp bbbx    p = palette, b = bpp, x = horizontal position high-bit mirror
 
@@ -633,43 +648,50 @@ void xavix_video_device::draw_sprites(const rectangle &cliprect)
 	   zzzz ssYX    z = priority, s = size, YX = sprite layout
 	*/
 
+	// Every mode uses the low address plane, all but mode 0 use the middle plane,
+	// and the two 24-bit modes also use the high plane.
+	u8 const mode = m_sprite_address_mode;
+	u32 entry = m_spriteram[SPRITE_ADDRESS_LOW + i];
+	if (mode != 0x00)
+		entry |= u32(m_spriteram[SPRITE_ADDRESS_MIDDLE + i]) << 8;
+	if ((mode == 0x04) || (mode == 0x07))
+		entry |= u32(m_spriteram[SPRITE_ADDRESS_HIGH + i]) << 16;
+
+	u8 const attr0 = m_spriteram[SPRITE_ATTR0 + i];
+	u8 const attr1 = m_spriteram[SPRITE_ATTR1 + i];
+	// Taito Nostalgia logo sprites use 0x84/0x80/0x88/0x8c here. rad_mtrk
+	// uses 0xec/0xfc/0xdc/0x4c/0x5c/0x6c; its last six in-game entries are
+	// 0x00/0x00/0xf0/0xf0/0xf0/0xf0 and may be radar-related.
+	int const bpp = BIT(attr0, 1, 3) + 1;
+	int const width = BIT(attr1, 2) ? 16 : 8;
+	int const height = BIT(attr1, 3) ? 16 : 8;
+
+	// Positions describe the sprite centre.
+	int const xpos = m_spriteram[SPRITE_X + i] | ((m_spriteram[SPRITE_X_HIGH + i] & 1) << 8);
+	return {
+		.tile = {
+			.address = graphics_address(graphics_source::SPRITE, mode, entry, width * height * bpp / 8),
+			.bpp = bpp,
+			.width = width,
+			.height = height,
+			.palette = attr0 >> 4,
+			.priority = attr1 >> 4,
+			.layout = decode_pixel_layout(attr1)
+		},
+		.x = (xpos ^ 0x100) - 0x80 - (width / 2),
+		.y = sprite_centre_y(i) - (height / 2)
+	};
+}
+
+void xavix_video_device::draw_sprites(const rectangle &cliprect)
+{
+	auto const [xoffset, yoffset] = picture_offset();
+	LOGMASKED(LOG_SPRITES, "[sprite] address mode=%02x\n", m_sprite_address_mode);
+
 	// Decode RAM descriptors once for this partial update, without caching across writes.
 	std::array<sprite_data, SPRITE_COUNT> sprites;
 	for (int i = 0; i < SPRITE_COUNT; ++i)
-	{
-		// Every mode uses the low address plane, all but mode 0 use the middle plane,
-		// and the two 24-bit modes also use the high plane.
-		u32 entry = m_spriteram[SPRITE_ADDRESS_LOW + i];
-		if (mode != 0x00)
-			entry |= u32(m_spriteram[SPRITE_ADDRESS_MIDDLE + i]) << 8;
-		if ((mode == 0x04) || (mode == 0x07))
-			entry |= u32(m_spriteram[SPRITE_ADDRESS_HIGH + i]) << 16;
-
-		u8 const attr0 = m_spriteram[SPRITE_ATTR0 + i];
-		u8 const attr1 = m_spriteram[SPRITE_ATTR1 + i];
-		// Taito Nostalgia logo sprites use 0x84/0x80/0x88/0x8c here. rad_mtrk
-		// uses 0xec/0xfc/0xdc/0x4c/0x5c/0x6c; its last six in-game entries are
-		// 0x00/0x00/0xf0/0xf0/0xf0/0xf0 and may be radar-related.
-		int const bpp = ((attr0 & 0x0e) >> 1) + 1;
-		int const width = BIT(attr1, 2) ? 16 : 8;
-		int const height = BIT(attr1, 3) ? 16 : 8;
-
-		// Positions describe the sprite centre; Y is stored in one's-complement form.
-		int const xpos = m_spriteram[SPRITE_X + i] | ((m_spriteram[SPRITE_X_HIGH + i] & 1) << 8);
-		sprites[i] = {
-			.tile = {
-				.address = graphics_address(graphics_source::SPRITE, mode, entry, width * height * bpp / 8),
-				.bpp = bpp,
-				.width = width,
-				.height = height,
-				.palette = attr0 >> 4,
-				.priority = attr1 >> 4,
-				.layout = decode_pixel_layout(attr1)
-			},
-			.x = (xpos ^ 0x100) - 0x80 - (width / 2),
-			.y = s8(m_spriteram[SPRITE_Y + i] ^ 0xff) + 129 - (height / 2)
-		};
-	}
+		sprites[i] = decode_sprite(i);
 
 	// Keep pixel fetches in scanline order: graphics can come from mapped memory.
 	for (int line = cliprect.top(); line <= cliprect.bottom(); ++line)
@@ -702,6 +724,67 @@ void xavix_video_device::draw_sprites(const rectangle &cliprect)
 	}
 }
 
+offs_t xavix_video_device::tile_data::row_address(int line) const
+{
+	int const source_line = layout.flip_y ? (height - 1) - line : line;
+	// Row offsets wrap within the low 24 bits, preserving the upper bank.
+	return (address & 0x07000000) | ((address + source_line * width * bpp / 8) & 0x00ffffff);
+}
+
+u32 xavix_video_device::tile_data::external_bytes(int line) const
+{
+	// High banks are external throughout, low banks only from $8000.
+	offs_t const start = row_address(line);
+	u32 bytes = 0;
+	for (int i = 0; i < width * bpp / 8; ++i)
+	{
+		if (BIT(start + i, 23) || BIT(start + i, 15))
+			++bytes;
+	}
+	return bytes;
+}
+
+auto xavix_video_device::scanline_fetches() const -> fetch_demand
+{
+	// Sample the original XaviX display list at each scanline, even on skipped
+	// fields. Only the internal map and sprite planes are needed to count reads.
+	fetch_demand result{};
+	int const line = screen().vpos();
+	int const y = line + picture_offset().second;
+	if ((y < PICTURE_FIRST_ROW) || (y >= PICTURE_END_ROW))
+		return result;
+
+	// TODO: Measure inline header traffic and the fetch phase within the line.
+	for (int layer = 0; layer < 2; ++layer)
+	{
+		result.map_reads += for_each_tile(layer, line, line, [&result] (tile_data const &tile, int, int, int row, bool)
+		{
+			result.tile_bytes += tile.external_bytes(row);
+		});
+	}
+
+	for (int i = 0; i < SPRITE_COUNT; ++i)
+	{
+		// Reject rows outside even a 16-pixel sprite before reading the other planes.
+		int const distance = y - sprite_centre_y(i);
+		if ((distance < -8) || (distance >= 8))
+			continue;
+
+		sprite_data const sprite = decode_sprite(i);
+		int const row = y - sprite.y;
+		if ((row < 0) || (row >= sprite.tile.height) || (sprite.x + sprite.tile.width <= 0) || (sprite.x >= TILEMAP_WRAP_WIDTH))
+			continue;
+
+		u32 const bytes = sprite.tile.external_bytes(row);
+		if (bytes)
+		{
+			result.sprite_bytes += bytes;
+			++result.sprite_rows;
+		}
+	}
+	return result;
+}
+
 void xavix_video_device::draw_tile_line(const rectangle &cliprect, const tile_data &tile, int xpos, int ypos, int line, int xoffset)
 {
 	if ((ypos > cliprect.bottom()) || (ypos < cliprect.top()))
@@ -715,13 +798,7 @@ void xavix_video_device::draw_tile_line(const rectangle &cliprect, const tile_da
 	// Palette selectors name 16-colour blocks; wider formats ignore unaligned low bits.
 	// ttv_lotr selects 0x0f for 5-bpp data and expects the aligned 0x0e block.
 	int const palette_base = (tile.palette << 4) & ~make_bitmask<int>(tile.bpp);
-	int const bits_per_tileline = tile.width * tile.bpp;
-	int const source_line = tile.layout.flip_y ? (tile.height - 1) - line : line;
-	int const bit_offset = source_line * bits_per_tileline;
-	offs_t address = tile.address + bit_offset / 8;
-	// Row offsets wrap within the low 24 bits, preserving the upper bank.
-	address = (tile.address & 0x07000000) | (address & 0x00ffffff);
-	packed_reader pixels(tile_read_callback(), address);
+	packed_reader pixels(tile_read_callback(), tile.row_address(line));
 
 	u8 *const priority_line = &screen().priority().pix(ypos);
 	u16 *const pen_line = &m_pen_bitmap.pix(ypos);
