@@ -70,7 +70,19 @@ void xavix_bus_device::device_start()
 		save_item(NAME(m_line_sound_reads));
 		save_item(NAME(m_sound_data));
 		save_item(NAME(m_sound_position));
-		save_item(NAME(m_graphics_fetches));
+		save_item(NAME(m_sound_clock));
+		save_item(NAME(m_sound_length));
+		save_item(NAME(m_sound_head));
+		save_item(NAME(m_graphics_fetches.first));
+		save_item(NAME(m_graphics_fetches.last));
+		save_item(NAME(m_grid_start));
+		save_item(NAME(m_graphics_ready));
+		save_item(NAME(m_graphics_address));
+		save_item(NAME(m_column));
+		save_item(NAME(m_bus_free));
+		save_item(NAME(m_sample_address));
+		save_item(NAME(m_sample_sound));
+		save_item(NAME(m_sample_byte));
 		save_item(NAME(m_tilemap_reads));
 		save_item(NAME(m_isolated_wait));
 		save_item(NAME(m_sustained_wait));
@@ -100,7 +112,18 @@ void xavix_bus_device::device_reset()
 		m_line_sound_reads = 0;
 		m_sound_data.fill(0);
 		m_sound_position = 0;
-		m_graphics_fetches.fill(0);
+		m_sound_clock.fill(0);
+		m_sound_length.fill(0);
+		m_sound_head = 0;
+		m_graphics_fetches = {};
+		m_grid_start = 0;
+		m_graphics_ready = 0;
+		m_graphics_address = 0;
+		m_column = 0;
+		m_bus_free = 0;
+		m_sample_address = 0;
+		m_sample_sound = false;
+		m_sample_byte = 0;
 		m_tilemap_reads = 0;
 		m_isolated_wait.fill(0);
 		m_sustained_wait.fill(0);
@@ -129,9 +152,13 @@ void xavix_bus_device::device_reset()
 //  Scanline demand
 //-------------------------------------------------
 
-void xavix_bus_device::sound_read(u8 data)
+void xavix_bus_device::sound_read(offs_t address, u8 data)
 {
+	m_sound_clock[m_sound_position] = m_sound->sample_bus_clock();
+	m_sound_length[m_sound_position] = m_external_read_clocks_cb(address) - 2;
 	m_sound_data[m_sound_position++] = data;
+	if (m_sound_head == m_sound_position)
+		++m_sound_head;
 	++m_sound_reads;
 }
 
@@ -140,6 +167,14 @@ TIMER_CALLBACK_MEMBER(xavix_bus_device::bus_scanline)
 	// Use the last line's sample and envelope reads, including muted voices.
 	m_sound->synchronize();
 	m_line_sound_reads = std::exchange(m_sound_reads, 0);
+	u64 const start = (attotime_to_clocks(machine().time() * 2) + 1) / 2;
+	m_grid_start = start + m_video->fetch_origin();
+	while (m_sound_head != m_sound_position && m_sound_clock[m_sound_head] < start)
+		++m_sound_head;
+	m_column = 0;
+	m_graphics_address = 0;
+	m_sample_address = 0;
+	m_sample_sound = false;
 	update_bus_demand();
 }
 
@@ -149,7 +184,8 @@ void xavix_bus_device::update_bus_demand()
 	// when the host skips drawing the field.
 	auto const fetches = m_video->scanline_fetches();
 	m_tilemap_reads = fetches.map_reads;
-	m_graphics_fetches = fetches.graphics;
+	m_graphics_fetches = m_column > 16 ? m_video->scanline_fetches(1).graphics : fetches.graphics;
+	m_graphics_address = 0;
 
 	// Single-byte sprite rows cost about three single-byte tiles. Only the
 	// first request in a burst can overlap the CPU turnaround.
@@ -193,25 +229,90 @@ void xavix_bus_device::update_bus_demand()
 
 u8 xavix_bus_device::dma_sample_r(u8 last_data)
 {
-	// A low source samples the last byte on the external bus. Approximate
-	// display fetches at column boundaries and spread the previous line's
-	// sound reads across this line, independently of host drawing and audio.
-	u32 const elapsed = std::min<u32>(attotime_to_clocks(m_bus_timer->elapsed()), m_line_clocks - 1);
-	u32 const column = std::min<u32>(elapsed / COLUMN_CLOCKS, m_graphics_fetches.size() - 1);
-	offs_t const graphics = m_graphics_fetches[column];
-	if (m_line_sound_reads)
-	{
-		u32 const sample = elapsed * m_line_sound_reads / m_line_clocks;
-		u32 const time = sample * m_line_clocks / m_line_sound_reads;
-		if (!graphics || time >= column * COLUMN_CLOCKS)
-			return m_sound_data[u8(m_sound_position - m_sound_reads - m_line_sound_reads + sample)];
-	}
-	if (graphics)
+	if (m_sample_address)
 	{
 		auto const dis = machine().disable_side_effects();
-		return m_graphics_read_cb(graphics);
+		return m_graphics_read_cb(m_sample_address);
 	}
-	return last_data;
+	return m_sample_sound ? m_sample_byte : last_data;
+}
+
+u32 xavix_bus_device::dma_grant(u8 clocks, u8 launch)
+{
+	// Wave and graphics transfers occupy the programmed number of clocks.
+	// CPU and DMA read lengths also include the two turnaround clocks.
+	if (m_line_sound_reads)
+		m_sound->synchronize();
+	u64 const issue = (attotime_to_clocks(machine().time() * 2) + 1) / 2 + launch;
+	u64 grant = std::max(issue, m_bus_free);
+	u8 const slot = BIT(m_external_arbiter_ctrl, 0) ? m_external_arbiter_select[m_external_arbiter_slot] : 0;
+	m_external_arbiter_slot = (m_external_arbiter_slot + 1) & 7;
+
+	// Fetch half a line ahead. The wrap entry at column 32 shares the
+	// request time of column 31, then the first half of the next row follows.
+	for (;;)
+	{
+		u64 graphics = ~u64(0);
+		offs_t last = 0;
+		while (m_column <= 32)
+		{
+			u32 const index = (m_column + 16) & 31;
+			if (!m_graphics_address)
+				m_graphics_address = m_graphics_fetches.first[index];
+			if (m_graphics_address)
+			{
+				graphics = std::max(m_graphics_ready, m_grid_start + (m_column + (m_column < 16)) * COLUMN_CLOCKS);
+				last = m_graphics_fetches.last[index];
+				break;
+			}
+			advance_column();
+		}
+
+		u64 const sound = m_line_sound_reads && (m_sound_head != m_sound_position) ? m_sound_clock[m_sound_head] : ~u64(0);
+		bool const wave = sound < graphics || (sound <= m_bus_free && slot != 1);
+		u64 const next = std::min(graphics, sound);
+		if (next > grant || (slot == 2 && next >= issue))
+		{
+			// A low-source read leaves the address undriven. It can see
+			// the head of a burst beginning during its two-clock aperture.
+			if (!clocks && !wave && graphics > grant && graphics - grant <= 2)
+				m_sample_address = m_graphics_address;
+			break;
+		}
+
+		if (wave)
+		{
+			m_sample_sound = true;
+			m_sample_address = 0;
+			m_sample_byte = m_sound_data[m_sound_head];
+			m_bus_free = std::max(m_bus_free, sound) + m_sound_length[m_sound_head++];
+		}
+		else
+		{
+			m_sample_address = m_graphics_address;
+			m_bus_free = std::max(m_bus_free, graphics) + m_external_read_clocks_cb(m_graphics_address) - 2;
+			if (m_graphics_address >= last)
+			{
+				// Approximate setup between adjacent strips.
+				m_graphics_ready = m_bus_free + 5;
+				advance_column();
+			}
+			else
+				++m_graphics_address;
+		}
+		grant = std::max(issue, m_bus_free);
+	}
+
+	if (clocks)
+		m_bus_free = grant + clocks - 2;
+	return grant - issue;
+}
+
+void xavix_bus_device::advance_column()
+{
+	m_graphics_address = 0;
+	if (++m_column == 17)
+		m_graphics_fetches = m_video->scanline_fetches(1).graphics;
 }
 
 void xavix_bus_device::before_cpu_read(u8 clocks)
@@ -268,13 +369,13 @@ bool xavix_bus_device::dma_pending() const
 	return m_cpu_wait_clocks || m_dma->active();
 }
 
-u8 xavix_bus_device::dma_read_clocks(offs_t source, bool start)
+u32 xavix_bus_device::dma_read_clocks(offs_t source, bool start)
 {
 	// With $7810 bit 1 set, allow one turnaround clock between
 	// reads and at least two four-clock CPU cycles per byte.
 	u8 const clocks = m_external_read_clocks_cb(source);
 	u8 launch = 2;
-	u8 read = clocks ? clocks : LOW_READ_CLOCKS;
+	u32 read = clocks ? clocks : LOW_READ_CLOCKS;
 	if (BIT(m_internal_arbiter_ctrl, 1))
 	{
 		launch = clocks ? 3 : 1;
@@ -284,7 +385,8 @@ u8 xavix_bus_device::dma_read_clocks(offs_t source, bool start)
 	if (start)
 	{
 		u8 const phase = m_cpu_phase_cb();
-		read += launch + phase;
+		launch += phase;
+		read += launch;
 
 		// After N low-source bytes a poll at cycle 2N sees the last write.
 		// In normal mode Done and IRQ appear one CPU cycle later. In
@@ -294,8 +396,8 @@ u8 xavix_bus_device::dma_read_clocks(offs_t source, bool start)
 
 	// A single tile byte fits in the turnaround between DMA reads.
 	// A low source samples the bus without driving an address.
-	if (m_row_bytes > 1 || m_line_sound_reads)
-		read += external_wait(clocks ? clocks : m_external_read_clocks_cb(0x8000), 0);
+	if (m_row_bytes > (clocks ? 1 : 0) || m_line_sound_reads)
+		read += dma_grant(clocks, start ? launch : 0);
 	return read;
 }
 

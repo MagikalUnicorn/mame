@@ -60,7 +60,7 @@ private:
 	TIMER_CALLBACK_MEMBER(transfer_tick);
 	TIMER_CALLBACK_MEMBER(completion_tick);
 
-	device_delegate<u8 (offs_t, bool)> m_read_clocks_cb;
+	device_delegate<u32 (offs_t, bool)> m_read_clocks_cb;
 	devcb_read8 m_completion_clocks_cb;
 	devcb_read8 m_source_read_cb;
 	devcb_write8 m_destination_write_cb;

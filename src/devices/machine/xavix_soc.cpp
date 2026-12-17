@@ -527,7 +527,7 @@ u8 xavix_soc_device::sound_data_r(offs_t address)
 {
 	u8 const data = read_banked_data_bypass(address);
 	if (external_access(address))
-		m_bus->sound_read(data);
+		m_bus->sound_read(address, data);
 	return data;
 }
 

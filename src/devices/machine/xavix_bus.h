@@ -32,11 +32,11 @@ public:
 	int cpu_wait_r() const;
 	u8 cpu_access(bool external, u8 read_clocks);
 	void before_cpu_read(u8 clocks);
-	u8 dma_read_clocks(offs_t source, bool start);
+	u32 dma_read_clocks(offs_t source, bool start);
 	u8 dma_completion_clocks(offs_t source);
 	u8 dma_sample_r(u8 last_data);
 	void sprite_access();
-	void sound_read(u8 data);
+	void sound_read(offs_t address, u8 data);
 	void update_bus_demand();
 
 protected:
@@ -53,6 +53,8 @@ private:
 	bool dma_pending() const;
 	u8 arbitrate_dma(u8 read_clocks, u8 phase, bool cpu_first);
 	u8 external_wait(u8 clocks, u32 idle);
+	u32 dma_grant(u8 clocks, u8 launch);
+	void advance_column();
 	u8 internal_arbiter_select_r(offs_t offset);
 	void internal_arbiter_select_w(offs_t offset, u8 data);
 	u8 internal_arbiter_ctrl_r();
@@ -80,8 +82,19 @@ private:
 	u32 m_sound_reads;
 	u32 m_line_sound_reads;
 	std::array<u8, 256> m_sound_data;
+	std::array<u64, 256> m_sound_clock;
+	std::array<u8, 256> m_sound_length;
 	u8 m_sound_position;
+	u8 m_sound_head;
 	xavix_video_device::fetch_addresses m_graphics_fetches;
+	u64 m_grid_start;
+	u64 m_graphics_ready;
+	offs_t m_graphics_address;
+	u8 m_column;
+	u64 m_bus_free;
+	offs_t m_sample_address;
+	bool m_sample_sound;
+	u8 m_sample_byte;
 	u32 m_tilemap_reads;
 	std::array<u32, 6> m_isolated_wait;
 	std::array<u32, 6> m_sustained_wait;

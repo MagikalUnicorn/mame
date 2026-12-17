@@ -22,6 +22,7 @@ public:
 	template <typename T> void set_host_space(T &&tag, int spacenum) { m_host_space.set_tag(std::forward<T>(tag), spacenum); }
 
 	void synchronize();
+	u64 sample_bus_clock() const { return m_sample_bus_clock; }
 
 protected:
 	// device_t implementation
@@ -233,7 +234,7 @@ private:
 
 	void advance_to(u64 now);
 	void advance_tempo(u32 voice_index);
-	void render_frame();
+	void render_frame(u64 next_frame);
 	voice_output advance_wave(u32 voice);
 	void run_control_phase(u32 voice, u32 phase, envelope_update &envelope);
 	void advance_envelope(u32 voice, output_channel channel, envelope_update &envelope, u16 decay_source);
@@ -254,6 +255,7 @@ private:
 	u8 m_control_slot;
 	u8 m_frame_phase;
 	u64 m_next_phase;
+	u64 m_sample_bus_clock; // only valid during a sample read callback
 	s32 m_output[OUTPUT_CHANNEL_COUNT];
 	output_stage m_output_stage;
 

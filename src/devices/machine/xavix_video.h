@@ -25,8 +25,12 @@ public:
 	// TODO: Confirm PAL-M and PAL-N selection and status encoding on applicable hardware.
 	enum class video_standard : u8 { NTSC, PAL_M, PAL_N, PAL };
 
-	// One representative external fetch per eight-pixel column.
-	using fetch_addresses = std::array<offs_t, 32>;
+	// The external burst selected in each eight-pixel column.
+	struct fetch_addresses
+	{
+		std::array<offs_t, 32> first;
+		std::array<offs_t, 32> last;
+	};
 	struct fetch_demand
 	{
 		fetch_addresses graphics;
@@ -51,7 +55,8 @@ public:
 	virtual void map(address_map &map) ATTR_COLD;
 	virtual u32 screen_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect);
 	u8 read_low_bus_bypass(u32 address);
-	fetch_demand scanline_fetches() const;
+	fetch_demand scanline_fetches(int ahead = 0) const;
+	int fetch_origin() const { return -counter_offset().first * PICTURE_PIXEL_CLOCKS; }
 	int sprite_dma_active() const { return (m_sprite_dma_ctrl & SPRITE_DMA_RUN) != 0; }
 	bool sprite_dma_cpu_started() const { return m_sprite_dma_cpu_started; }
 	void run_sprite_dma();

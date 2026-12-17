@@ -759,25 +759,32 @@ u32 xavix_video_device::tile_data::external_bytes(int line, int x, bool wrap, fe
 	{
 		int const pixel = wrap ? ((x + i) & (TILEMAP_WRAP_WIDTH - 1)) : x + i;
 		offs_t const first = start + i * bpp / 8;
+		offs_t address = 0;
 		for (int j = 0; j < bpp; ++j)
 		{
 			if (BIT(first + j, 23) || BIT(first + j, 15))
 			{
 				++bytes;
+				if (!address)
+					address = first + j;
 				if ((pixel > -8) && (pixel < TILEMAP_WRAP_WIDTH))
-					graphics[std::max(0, pixel) / 8] = first + j;
+				{
+					int const column = std::max(0, pixel) / 8;
+					graphics.first[column] = address;
+					graphics.last[column] = first + j;
+				}
 			}
 		}
 	}
 	return bytes;
 }
 
-auto xavix_video_device::scanline_fetches() const -> fetch_demand
+auto xavix_video_device::scanline_fetches(int ahead) const -> fetch_demand
 {
 	// Sample the original XaviX display list at each scanline, even on skipped
-	// fields. Keep the last external byte address of each row for bus sampling.
+	// fields. The second half of the fetch window looks into the next line.
 	fetch_demand result{};
-	int const line = screen().vpos();
+	int const line = screen().vpos() + ahead;
 	int const y = line + picture_offset().second;
 	if ((y < PICTURE_FIRST_ROW) || (y >= PICTURE_END_ROW))
 		return result;

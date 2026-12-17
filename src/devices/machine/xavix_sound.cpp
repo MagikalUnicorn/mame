@@ -424,7 +424,7 @@ void xavix_sound_device::advance_to(u64 now)
 		if (phases < VOICE_COUNT)
 			break;
 
-		render_frame();
+		render_frame(m_next_phase - (phases - VOICE_COUNT + 1) * period);
 		phases -= VOICE_COUNT;
 		m_frame_phase = 0;
 	}
@@ -450,7 +450,7 @@ void xavix_sound_device::advance_tempo(u32 voice_index)
 	}
 }
 
-void xavix_sound_device::render_frame()
+void xavix_sound_device::render_frame(u64 next_frame)
 {
 	const u8 dac_control = m_output_stage.dac_control;
 	const int sample_clock = 3 - BIT(dac_control, 0, 2);
@@ -465,12 +465,18 @@ void xavix_sound_device::render_frame()
 	stereo_output held = m_output_stage.held_output();
 	envelope_update envelope;
 
+	u32 const period = u32(m_rate_divider) + 1;
 	for (u32 phase = 0; phase < std::size(m_voice); phase++)
 	{
 		// Capacity affects only output latches; every voice continues advancing.
 		const u32 voice = order[phase];
+		// The sequencer renders a frame at a time. Replay the completed
+		// bus requests in the corresponding slots of the following frame.
+		u64 const edge = next_frame + (phase + 1) * period;
+		m_sample_bus_clock = edge - std::min(9U, period);
 		const voice_output output = advance_wave(voice);
 		m_output_stage.mix_slot(voice, output, m_rate_divider, event_clocks, held, total);
+		m_sample_bus_clock = edge - 1;
 		run_control_phase(control_voice, phase, envelope);
 	}
 
