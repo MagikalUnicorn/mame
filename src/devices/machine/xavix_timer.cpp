@@ -44,6 +44,7 @@ void xavix_timer_device::map(address_map &map)
 
 void xavix_timer_device::device_start()
 {
+	m_irq_cb.resolve_safe();
 	m_timer = timer_alloc(FUNC(xavix_timer_device::timer_expired), this);
 
 	save_item(NAME(m_ctrl));
@@ -66,7 +67,7 @@ void xavix_timer_device::device_reset()
 	m_count = (m_generation == xavix_generation::ORIGINAL) ? 0xff : 0;
 	m_mode = 0;
 	m_prescaler_count = 0;
-	m_last_clock = attotime_to_clocks(machine().time());
+	m_last_clock = current_clock();
 	m_timer->enable(false);
 	update_irq();
 }
@@ -79,7 +80,7 @@ u32 xavix_timer_device::divisor() const
 u32 xavix_timer_device::prescaler_phase() const
 {
 	// With tiles disabled, original XaviX measurements at settings 4 and 5
-	// put the first decrement half a period plus two master clocks after Reload.
+	// put the first decrement half a period plus two master clocks after the aligned reload edge.
 	return m_prescaler_count - 2;
 }
 
@@ -94,6 +95,20 @@ u32 xavix_timer_device::clocks_to_tick() const
 	return m_prescaler_count + 1;
 }
 
+u64 xavix_timer_device::current_clock() const
+{
+	// Round CPU access times to the nearest master clock. Truncating the
+	// fractional second can invert the reload phase as a second rolls over.
+	if (m_generation == xavix_generation::ORIGINAL)
+		return (attotime_to_clocks(machine().time() * 2) + 1) / 2;
+	return attotime_to_clocks(machine().time());
+}
+
+u64 xavix_timer_device::terminal_clock() const
+{
+	return m_last_clock + clocks_to_tick() + u64(terminal_ticks(m_count) - 1) * divisor();
+}
+
 u32 xavix_timer_device::terminal_ticks(u8 count) const
 {
 	// Down-counting modes terminate at zero or one; up-counting modes
@@ -101,10 +116,9 @@ u32 xavix_timer_device::terminal_ticks(u8 count) const
 	return u8(m_mode < 2 ? count - m_mode : m_reload - count) + 1;
 }
 
-auto xavix_timer_device::current_counter() const -> counter_state
+auto xavix_timer_device::current_counter(u64 now) const -> counter_state
 {
 	counter_state state{m_ctrl, m_count, m_prescaler_count};
-	u64 const now = attotime_to_clocks(machine().time());
 	// A timer callback can run a few clocks ahead of the next CPU access.
 	// Retain its processed counter state until CPU time catches up.
 	if (now <= m_last_clock)
@@ -148,23 +162,24 @@ void xavix_timer_device::advance_ticks(u8 &control, u8 &count, u64 ticks) const
 
 void xavix_timer_device::synchronize()
 {
-	u64 const now = attotime_to_clocks(machine().time());
+	u64 const now = current_clock();
 	if (now <= m_last_clock)
 		return;
 
-	u8 const old_control = m_ctrl;
-	counter_state const state = current_counter();
+	counter_state const state = current_counter(now);
+	bool const expired = state.control != m_ctrl;
+	u64 const elapsed_clocks = expired ? now - terminal_clock() : 0;
 	m_ctrl = state.control;
 	m_count = state.count;
 	m_prescaler_count = state.prescaler_count;
 	m_last_clock = now;
-	if (m_ctrl != old_control)
-		update_irq();
+	if (expired)
+		update_irq(elapsed_clocks);
 }
 
-void xavix_timer_device::update_irq()
+void xavix_timer_device::update_irq(u64 elapsed_clocks)
 {
-	m_irq_cb((m_ctrl & 0xc0) == 0xc0);
+	m_irq_cb((m_ctrl & 0xc0) == 0xc0, elapsed_clocks);
 }
 
 void xavix_timer_device::schedule_timer()
@@ -173,17 +188,17 @@ void xavix_timer_device::schedule_timer()
 	// on the next register access, without scheduling every counter tick.
 	if ((m_ctrl & 0xc1) == 0x41)
 	{
-		u64 const clocks = clocks_to_tick() + u64(terminal_ticks(m_count) - 1) * divisor();
 		if (m_generation == xavix_generation::ORIGINAL)
 		{
-			// Deliver the interrupt on the first CPU cycle at or after underflow.
+			// Latch the timer request on the first CPU cycle at or after underflow.
 			// A callback between cycles can otherwise advance COUNT before the
 			// preceding CPU read, making the counter depend on the IRQ enable bit.
+			u64 const clocks = terminal_clock() - current_clock();
 			m_timer->adjust(attotime::from_ticks((clocks + 2) / 3, clock() / 3));
 		}
 		else
 		{
-			m_timer->adjust(clocks_to_attotime(m_last_clock + clocks) - machine().time());
+			m_timer->adjust(clocks_to_attotime(terminal_clock()) - machine().time());
 		}
 	}
 	else
@@ -193,7 +208,7 @@ void xavix_timer_device::schedule_timer()
 u8 xavix_timer_device::status_r()
 {
 	if (machine().side_effects_disabled())
-		return current_counter().control;
+		return current_counter(current_clock()).control;
 	synchronize();
 	LOGMASKED(LOG_TIMER, "%s: status_r %02x\n", machine().describe_context(), m_ctrl);
 	return m_ctrl;
@@ -213,7 +228,13 @@ void xavix_timer_device::ctrl_w(u8 data)
 	if (reload)
 		m_count = m_mode < 2 ? m_reload : 1;
 	if (reset_prescaler)
+	{
 		m_prescaler_count = (m_generation == xavix_generation::ORIGINAL) ? 0 : (divisor() - 1);
+		// An odd number of CPU cycles between reloads reverses the observed
+		// phase on original XaviX. Assume reloads align to even master clocks.
+		if (m_generation == xavix_generation::ORIGINAL)
+			m_last_clock += BIT(m_last_clock, 0);
+	}
 
 	bool const clear = BIT(data, 7) || (m_generation == xavix_generation::ORIGINAL && !BIT(data, 6));
 	m_ctrl = (clear ? 0 : (m_ctrl & 0x80)) | (data & 0x41);
@@ -259,7 +280,7 @@ void xavix_timer_device::prescaler_w(u8 data)
 u8 xavix_timer_device::count_r()
 {
 	if (machine().side_effects_disabled())
-		return current_counter().count;
+		return current_counter(current_clock()).count;
 	synchronize();
 	return m_count;
 }

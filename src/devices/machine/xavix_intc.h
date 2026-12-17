@@ -29,6 +29,7 @@ public:
 	s16 interrupt_vector_r(int source, int low_byte);
 
 	template <u8 Mask> void irq_w(int state) { set_source(Mask, state); }
+	void timer_irq_w(int state, u64 elapsed_clocks) { set_source(IRQ_TIMER, state, elapsed_clocks); }
 
 protected:
 	// device_t implementation
@@ -36,7 +37,7 @@ protected:
 	virtual void device_reset() override ATTR_COLD;
 
 private:
-	void set_source(u8 mask, int state);
+	void set_source(u8 mask, int state, u64 elapsed_clocks = 0);
 	TIMER_CALLBACK_MEMBER(assert_irq);
 
 	u8 irq_source_r();

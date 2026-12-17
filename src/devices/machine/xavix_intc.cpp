@@ -66,7 +66,7 @@ void xavix_intc_device::device_reset()
 	m_irq_cb(m_irq_source && (!m_irq_timer || !m_irq_timer->enabled()));
 }
 
-void xavix_intc_device::set_source(u8 mask, int state)
+void xavix_intc_device::set_source(u8 mask, int state, u64 elapsed_clocks)
 {
 	bool const was_active = m_irq_source != 0;
 	if (state)
@@ -76,22 +76,23 @@ void xavix_intc_device::set_source(u8 mask, int state)
 
 	if (m_irq_timer)
 	{
-		if (was_active == (m_irq_source != 0))
+		// A rollover at least two master clocks before this CPU boundary
+		// can be sampled now, even if another source is waiting.
+		bool const ready = elapsed_clocks >= 2;
+		if (was_active == (m_irq_source != 0) && !(ready && m_irq_timer->enabled()))
 			return;
 
-		// On original XaviX a timer or ADC request coinciding with the CPU
-		// sampling boundary misses it. Model this on the combined IRQ line
-		// using the CPU clock so rounding matches the execution scheduler.
-		if (m_irq_source)
+		if (m_irq_source && !ready)
 		{
 			m_irq_timer->adjust(attotime::from_ticks(1, clock() / 3));
 			return;
 		}
-		// A request withdrawn before sampling never drove the CPU line.
 		if (m_irq_timer->enabled())
 		{
 			m_irq_timer->enable(false);
-			return;
+			// A request withdrawn before sampling never drove the CPU line.
+			if (!m_irq_source)
+				return;
 		}
 	}
 	m_irq_cb(m_irq_source != 0);

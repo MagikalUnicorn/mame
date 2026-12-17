@@ -8,12 +8,14 @@
 
 #include "xavix_generation.h"
 
+#include <utility>
+
 class xavix_timer_device : public device_t
 {
 public:
 	xavix_timer_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock, xavix_generation generation = xavix_generation::SUPER_XAVIX);
 
-	auto irq_callback() { return m_irq_cb.bind(); }
+	template <typename... T> void set_irq_callback(T &&... args) { m_irq_cb.set(std::forward<T>(args)...); }
 	void map(address_map &map) ATTR_COLD;
 
 protected:
@@ -41,15 +43,17 @@ private:
 	u32 divisor() const;
 	u32 prescaler_phase() const;
 	u32 clocks_to_tick() const;
+	u64 current_clock() const;
+	u64 terminal_clock() const;
 	u32 terminal_ticks(u8 count) const;
 	void advance_ticks(u8 &control, u8 &count, u64 ticks) const;
-	counter_state current_counter() const;
+	counter_state current_counter(u64 now) const;
 	void synchronize();
-	void update_irq();
+	void update_irq(u64 elapsed_clocks = 0);
 	void schedule_timer();
 	TIMER_CALLBACK_MEMBER(timer_expired);
 
-	devcb_write_line m_irq_cb;
+	device_delegate<void (int, u64)> m_irq_cb;
 	xavix_generation const m_generation;
 	emu_timer *m_timer;
 	u8 m_ctrl;

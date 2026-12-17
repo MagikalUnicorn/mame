@@ -262,7 +262,7 @@ void xavix_soc_device::configure_common(machine_config &config, xavix_generation
 	XAVIX_MATH(config, m_math, 0, generation);
 
 	XAVIX_TIMER(config, m_timer, DERIVED_CLOCK(1, 1), generation);
-	m_timer->irq_callback().set(m_intc, FUNC(xavix_intc_device::irq_w<xavix_intc_device::IRQ_TIMER>));
+	m_timer->set_irq_callback(m_intc, FUNC(xavix_intc_device::timer_irq_w));
 
 	XAVIX_DMA(config, m_dma, DERIVED_CLOCK(1, 1));
 	m_dma->destination_write_callback().set([this] (offs_t address, u8 data) { m_maincpu->write_banked_data_raw(address, data); });
