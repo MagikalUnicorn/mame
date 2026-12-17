@@ -31,6 +31,7 @@ public:
 
 	int cpu_wait_r() const;
 	u8 cpu_access(bool external, u8 read_clocks);
+	void before_cpu_read(u8 clocks);
 	u8 dma_read_clocks(offs_t source, bool start);
 	u8 dma_completion_clocks(offs_t source);
 	u8 dma_sample_r(u8 last_data);

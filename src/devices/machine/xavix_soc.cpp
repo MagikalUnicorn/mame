@@ -189,7 +189,7 @@ void xavix_soc_device::device_add_mconfig(machine_config &config)
 	XAVIX_BUS(config, m_bus, DERIVED_CLOCK(1, 1), xavix_generation::ORIGINAL);
 	XAVIX(config, m_maincpu, DERIVED_CLOCK(1, 3));
 	m_maincpu->external_read_clocks_callback().set([this] (offs_t address) { return external_read_clocks(address, 2); });
-	m_maincpu->set_external_data_callback(*this, FUNC(xavix_soc_device::sample_external_data));
+	m_maincpu->set_external_data_callback(*this, FUNC(xavix_soc_device::cpu_external_data));
 	XAVIX_VIDEO(config, m_video, DERIVED_CLOCK(1, 1));
 	m_video->set_tilemap_enable_callback(m_bus, FUNC(xavix_bus_device::update_bus_demand));
 	m_maincpu->lowbus_wait_callback().set(m_bus, FUNC(xavix_bus_device::cpu_wait_r));
@@ -394,6 +394,13 @@ TIMER_CALLBACK_MEMBER(xavix_soc_device::reset_changed)
 u8 xavix_soc_device::code_r(offs_t address)
 {
 	return external_access(address) ? m_external_code_read_cb(address & 0x7fffff) : m_lowbus.read_byte(address & 0x7fff);
+}
+
+u8 xavix_soc_device::cpu_external_data(u8 clocks, u8 data)
+{
+	if (m_dma->active())
+		m_bus->before_cpu_read(clocks);
+	return sample_external_data(clocks, data);
 }
 
 u8 xavix_soc_device::sample_external_data(u8 clocks, u8 data)

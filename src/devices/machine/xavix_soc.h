@@ -108,6 +108,7 @@ private:
 	// High banks are external throughout the 64 KiB window; low banks split at 0x8000.
 	static bool external_access(u32 address) { return BIT(address, 23) || BIT(address, 15); }
 	u8 code_r(offs_t address);
+	u8 cpu_external_data(u8 clocks, u8 data);
 	u8 sample_external_data(u8 clocks, u8 data);
 	u8 dma_source_r(offs_t address);
 	void program_ram_w(offs_t offset, u8 data);

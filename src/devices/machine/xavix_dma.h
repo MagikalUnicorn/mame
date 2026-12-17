@@ -33,6 +33,7 @@ public:
 
 	bool active() const { return BIT(m_ctrl, 0); }
 	std::optional<transfer> pending_transfer() const;
+	void latch_source();
 	void delay_transfer(u8 clocks);
 	void external_release_w(int state);
 
@@ -72,6 +73,7 @@ private:
 	u8 m_mode;
 	u8 m_pending_data;
 	bool m_external_release;
+	bool m_source_latched;
 	bool m_in_destination_callback;
 	bool m_destination_written;
 	emu_timer *m_transfer_timer;

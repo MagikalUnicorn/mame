@@ -214,6 +214,20 @@ u8 xavix_bus_device::dma_sample_r(u8 last_data)
 	return last_data;
 }
 
+void xavix_bus_device::before_cpu_read(u8 clocks)
+{
+	auto const transfer = m_dma->pending_transfer();
+	if (!transfer || !transfer->reading)
+		return;
+
+	// A four-clock read sees the previous external byte. If the DMA read
+	// is already on the bus, latch it before the CPU replaces that byte.
+	u8 const source_clocks = m_external_read_clocks_cb(transfer->source);
+	if (source_clocks && (clocks == 4 || source_clocks == 4)
+			&& transfer->clocks - m_cpu_phase_cb() - m_cpu_wait_clocks < source_clocks)
+		m_dma->latch_source();
+}
+
 u8 xavix_bus_device::external_wait(u8 clocks, u32 idle)
 {
 	u8 const priority = BIT(m_external_arbiter_ctrl, 0) ? m_external_arbiter_select[m_external_arbiter_slot] : 0;

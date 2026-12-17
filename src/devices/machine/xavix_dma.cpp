@@ -68,6 +68,7 @@ void xavix_dma_device::device_start()
 	{
 		m_completion_timer = timer_alloc(FUNC(xavix_dma_device::completion_tick), this);
 		save_item(NAME(m_external_release));
+		save_item(NAME(m_source_latched));
 	}
 }
 
@@ -79,6 +80,7 @@ void xavix_dma_device::device_reset()
 	m_ctrl = 0;
 	m_mode = 0;
 	m_pending_data = 0;
+	m_source_latched = false;
 	m_in_destination_callback = false;
 	m_destination_written = false;
 	m_transfer_timer->enable(false);
@@ -189,6 +191,17 @@ std::optional<xavix_dma_device::transfer> xavix_dma_device::pending_transfer() c
 	return transfer{ source_address(), clocks, bool(m_transfer_timer->param()) };
 }
 
+void xavix_dma_device::latch_source()
+{
+	// The data lines can change before the counters advance. Sample the
+	// granted read only once, even if a CPU access extends the transfer.
+	if (!m_source_latched && get_u16le(m_len.data()))
+	{
+		m_pending_data = m_source_read_cb(source_address());
+		m_source_latched = true;
+	}
+}
+
 void xavix_dma_device::delay_transfer(u8 clocks)
 {
 	m_transfer_timer->adjust(m_transfer_timer->remaining() + clocks_to_attotime(clocks), m_transfer_timer->param());
@@ -230,12 +243,14 @@ TIMER_CALLBACK_MEMBER(xavix_dma_device::transfer_tick)
 {
 	if (param)
 	{
+		bool const latched = std::exchange(m_source_latched, false);
 		if (!BIT(m_ctrl, 0) || !get_u16le(m_len.data()))
 			return;
 
 		u32 const source = source_address();
 		u16 const remaining = get_u16le(m_len.data()) - 1;
-		m_pending_data = m_source_read_cb(source);
+		if (!latched)
+			m_pending_data = m_source_read_cb(source);
 		put_u24le(m_src.data(), (source + 1) & 0xffffff);
 		put_u16le(m_len.data(), remaining);
 		if (remaining || !m_completion_timer)
