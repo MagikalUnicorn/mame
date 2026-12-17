@@ -18,6 +18,8 @@
 #include "emu.h"
 #include "xavix_video.h"
 
+#include "cpu/m6502/xavix.h"
+
 #include "util/multibyte.h"
 
 #include <algorithm>
@@ -251,6 +253,11 @@ void xavix_video_device::device_start()
 	save_item(NAME(m_sprite_dma_count));
 	save_item(NAME(m_sprite_dma_row));
 	save_item(NAME(m_sprite_dma_ctrl));
+	if (type() == XAVIX_VIDEO)
+	{
+		save_item(NAME(m_sprite_dma_shared));
+		save_item(NAME(m_sprite_dma_write));
+	}
 	save_item(NAME(m_arena_start));
 	save_item(NAME(m_arena_end));
 	save_item(NAME(m_arena_ctrl));
@@ -336,6 +343,8 @@ void xavix_video_device::device_reset()
 	m_sprite_dma_count = 0;
 	m_sprite_dma_row = 0;
 	m_sprite_dma_ctrl = 0;
+	m_sprite_dma_shared = false;
+	m_sprite_dma_write = 0;
 	m_sprite_dma_timer->adjust(attotime::never);
 	std::fill_n(&m_tilemap1_regs[0], TILEMAP_REGISTER_COUNT, 0x00);
 	std::fill_n(&m_tilemap2_regs[0], TILEMAP_REGISTER_COUNT, 0x00);
@@ -518,7 +527,11 @@ void xavix_video_device::spriteram_cpu_w(offs_t offset, u8 data)
 {
 	screen().update_partial(screen().vpos());
 	m_sprite_read_latch = data;
-	spriteram_w(offset, data);
+	// On the shared bus the DMA destination wins and both bytes drive the data lines.
+	if (sprite_dma_active() && m_sprite_dma_shared && !machine().side_effects_disabled())
+		m_sprite_dma_write = data;
+	else
+		spriteram_w(offset, data);
 }
 
 void xavix_video_device::spriteram_w(offs_t offset, u8 data)
@@ -678,21 +691,32 @@ void xavix_video_device::sprite_dma_ctrl_w(u8 data)
 		machine().describe_context(), m_sprite_dma_ctrl, get_u16le(m_sprite_dma_src), m_sprite_dma_dst, m_sprite_dma_count);
 }
 
+void xavix_video_device::run_sprite_dma()
+{
+	// Without competing grants the sprite engine uses a continuous
+	// two-clock cadence, independent of CPU instruction boundaries.
+	m_sprite_dma_shared = true;
+	if (m_sprite_dma_timer->param())
+		m_sprite_dma_timer->adjust(clocks_to_attotime(SPRITE_DMA_BYTE_CLOCKS));
+}
+
+void xavix_video_device::grant_sprite_dma(u32 bytes, u32 clocks, bool shared)
+{
+	// Distribute the grants within the CPU access, finishing before its
+	// next bus cycle can sample the byte count or write to sprite RAM.
+	m_sprite_dma_shared = shared;
+	attotime const interval = clocks_to_attotime(clocks - 1) / bytes;
+	m_sprite_dma_timer->adjust(interval, bytes, interval);
+}
+
 TIMER_CALLBACK_MEMBER(xavix_video_device::sprite_dma_tick)
 {
-	// The timer carries the CPU reservation in master clocks across save/load.
-	if (param)
-	{
-		m_sprite_dma_timer->adjust(clocks_to_attotime(param));
-		return;
-	}
-
 	// Finish displayed rows before changing sprite RAM; mapped source reads
 	// may return through video registers, whose readback must not advance DMA.
 	screen().update_partial(screen().vpos());
 	u16 const src = get_u16le(m_sprite_dma_src);
 	u16 const dst = m_sprite_dma_dst * SPRITE_COUNT + m_sprite_dma_row;
-	spriteram_w(dst, m_sprite_dma_source_cb(src));
+	spriteram_w(dst, m_sprite_dma_source_cb(src) | std::exchange(m_sprite_dma_write, 0));
 	put_u16le(m_sprite_dma_src, (src + 1) & m_sprite_dma_source_mask);
 	++m_sprite_dma_row;
 	if (!--m_sprite_dma_count)
@@ -711,9 +735,15 @@ TIMER_CALLBACK_MEMBER(xavix_video_device::sprite_dma_tick)
 		}
 	}
 
-	// TODO: Measure CPU contention on later generations and sprite RAM read/write timing.
-	if (m_sprite_dma_ctrl & SPRITE_DMA_RUN)
-		m_sprite_dma_timer->adjust(clocks_to_attotime(SPRITE_DMA_BYTE_CLOCKS));
+	// The scheduler can run the next CPU access only once another
+	// complete CPU cycle fits. Allow for this before resuming free-running
+	// transfers if the CPU stops requesting the bus.
+	if (param && !sprite_dma_active())
+		m_sprite_dma_timer->adjust(attotime::never);
+	else if (param > 1)
+		m_sprite_dma_timer->set_param(param - 1);
+	else if (sprite_dma_active())
+		m_sprite_dma_timer->adjust(clocks_to_attotime(SPRITE_DMA_BYTE_CLOCKS + (param ? xavix_device::CLOCK_DIVIDER : 0)));
 }
 
 void xavix_video_device::pixel_decoder_ctrl_w(u8 data)

@@ -750,15 +750,24 @@ offs_t xavix_video_device::tile_data::row_address(int line) const
 	return (address & 0x07000000) | ((address + source_line * width * bpp / 8) & 0x00ffffff);
 }
 
-u32 xavix_video_device::tile_data::external_bytes(int line) const
+u32 xavix_video_device::tile_data::external_bytes(int line, int x, bool wrap, fetch_addresses &graphics) const
 {
 	// High banks are external throughout, low banks only from $8000.
 	offs_t const start = row_address(line);
 	u32 bytes = 0;
-	for (int i = 0; i < width * bpp / 8; ++i)
+	for (int i = 0; i < width; i += 8)
 	{
-		if (BIT(start + i, 23) || BIT(start + i, 15))
-			++bytes;
+		int const pixel = wrap ? ((x + i) & (TILEMAP_WRAP_WIDTH - 1)) : x + i;
+		offs_t const first = start + i * bpp / 8;
+		for (int j = 0; j < bpp; ++j)
+		{
+			if (BIT(first + j, 23) || BIT(first + j, 15))
+			{
+				++bytes;
+				if ((pixel > -8) && (pixel < TILEMAP_WRAP_WIDTH))
+					graphics[std::max(0, pixel) / 8] = first + j;
+			}
+		}
 	}
 	return bytes;
 }
@@ -766,7 +775,7 @@ u32 xavix_video_device::tile_data::external_bytes(int line) const
 auto xavix_video_device::scanline_fetches() const -> fetch_demand
 {
 	// Sample the original XaviX display list at each scanline, even on skipped
-	// fields. Only the internal map and sprite planes are needed to count reads.
+	// fields. Keep the last external byte address of each row for bus sampling.
 	fetch_demand result{};
 	int const line = screen().vpos();
 	int const y = line + picture_offset().second;
@@ -776,9 +785,9 @@ auto xavix_video_device::scanline_fetches() const -> fetch_demand
 	// TODO: Measure inline header traffic and the fetch phase within the line.
 	for (int layer = 0; layer < 2; ++layer)
 	{
-		u32 const map_reads = for_each_tile(layer, line, line, [&result] (tile_data const &tile, int, int, int row, bool)
+		u32 const map_reads = for_each_tile(layer, line, line, [&result] (tile_data const &tile, int x, int, int row, bool)
 		{
-			u32 const bytes = tile.external_bytes(row);
+			u32 const bytes = tile.external_bytes(row, x, true, result.graphics);
 			if (bytes)
 			{
 				result.tile_bytes += bytes;
@@ -802,7 +811,7 @@ auto xavix_video_device::scanline_fetches() const -> fetch_demand
 		if ((row < 0) || (row >= sprite.tile.height) || (sprite.x + sprite.tile.width <= 0) || (sprite.x >= TILEMAP_WRAP_WIDTH))
 			continue;
 
-		u32 const bytes = sprite.tile.external_bytes(row);
+		u32 const bytes = sprite.tile.external_bytes(row, sprite.x, false, result.graphics);
 		if (bytes)
 		{
 			result.sprite_bytes += bytes;

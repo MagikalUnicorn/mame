@@ -25,8 +25,11 @@ public:
 	// TODO: Confirm PAL-M and PAL-N selection and status encoding on applicable hardware.
 	enum class video_standard : u8 { NTSC, PAL_M, PAL_N, PAL };
 
+	// One representative external fetch per eight-pixel column.
+	using fetch_addresses = std::array<offs_t, 32>;
 	struct fetch_demand
 	{
+		fetch_addresses graphics;
 		u32 map_reads;
 		u32 tile_bytes;
 		u32 tile_rows;
@@ -50,7 +53,8 @@ public:
 	u8 read_low_bus_bypass(u32 address);
 	fetch_demand scanline_fetches() const;
 	int sprite_dma_active() const { return (m_sprite_dma_ctrl & SPRITE_DMA_RUN) != 0; }
-	void defer_sprite_dma(u32 clocks) { m_sprite_dma_timer->set_param(clocks); }
+	void run_sprite_dma();
+	void grant_sprite_dma(u32 bytes, u32 clocks, bool shared);
 
 protected:
 	static constexpr int RASTER_REFERENCE_DELAY_CLOCKS = 8;
@@ -267,6 +271,8 @@ protected:
 	u8 m_sprite_dma_count;
 	u8 m_sprite_dma_row;
 	u8 m_sprite_dma_ctrl;
+	bool m_sprite_dma_shared;
+	u8 m_sprite_dma_write;
 	emu_timer *m_sprite_dma_timer;
 	u8 m_arena_start;
 	u8 m_arena_end;
@@ -310,7 +316,7 @@ private:
 		pixel_layout layout;
 
 		offs_t row_address(int line) const;
-		u32 external_bytes(int line) const;
+		u32 external_bytes(int line, int x, bool wrap, fetch_addresses &graphics) const;
 	};
 
 	struct sprite_data

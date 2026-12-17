@@ -8,14 +8,14 @@
     destination write is retained separately from the source-read phase.
 
     Original XaviX ROM transfers take the programmed read time plus two
-    master clocks per byte. Uncontended low-bus transfers take six clocks
-    per byte. The read/write split and shared slots are inferred from
-    polling and transfer progress with the CPU running in RAM and ROM.
+    master clocks per byte without contention. Low-bus transfers take two
+    internal CPU cycles (six or eight clocks). The read/write split and
+    shared slots are inferred from transfer progress and polling in RAM
+    and ROM, with and without sprite, display and sound activity.
     Later generations retain the approximate four clocks per phase.
 
     TODO:
-    - Verify exact grants and completion timing for low-bus sources.
-    - Measure contention with video and sound, and timing on later generations.
+    - Measure transfer timing on later generations.
 
 ***************************************************************************/
 
@@ -37,9 +37,11 @@ xavix_dma_device::xavix_dma_device(const machine_config &mconfig, const char *ta
 	, m_cpu_phase_cb(*this, 0)
 	, m_cpu_wait_state_cb(*this, 0)
 	, m_external_read_clocks_cb(*this, 0)
+	, m_external_wait_cb(*this, 0)
 	, m_source_read_cb(*this, 0)
 	, m_destination_write_cb(*this)
 	, m_irq_cb(*this)
+	, m_external_release(false)
 	, m_completion_timer(nullptr)
 {
 }
@@ -68,6 +70,7 @@ void xavix_dma_device::device_start()
 		m_completion_timer = timer_alloc(FUNC(xavix_dma_device::completion_tick), this);
 		save_item(NAME(m_wait_clocks));
 		save_item(NAME(m_first_byte));
+		save_item(NAME(m_external_release));
 	}
 }
 
@@ -174,7 +177,19 @@ u32 xavix_dma_device::source_address() const
 	return get_u24le(m_src.data());
 }
 
-u8 xavix_dma_device::cpu_access(u8 read_clocks)
+void xavix_dma_device::external_release_w(int state)
+{
+	// The current byte can finish. A pending request resumes when the bus returns.
+	if (std::exchange(m_external_release, bool(state)) && !state && !m_in_destination_callback)
+		schedule_transfer();
+}
+
+void xavix_dma_device::delay_transfer(u8 clocks)
+{
+	m_transfer_timer->adjust(m_transfer_timer->remaining() + clocks_to_attotime(clocks), m_transfer_timer->param());
+}
+
+u8 xavix_dma_device::cpu_access(u8 read_clocks, bool sprite, bool cpu_first)
 {
 	if (!BIT(m_ctrl, 0) || !m_transfer_timer->enabled())
 		return std::exchange(m_wait_clocks, 0);
@@ -183,9 +198,48 @@ u8 xavix_dma_device::cpu_access(u8 read_clocks)
 	// read still has the two-clock write ahead of it. Round to the nearest
 	// master clock and include the current clock at the boundary.
 	int const source_clocks = m_external_read_clocks_cb(source_address());
-	int const period = (source_clocks ? source_clocks : LOW_READ_CLOCKS) + 2;
+	bool const slow = m_cpu_wait_state_cb();
 	int const remaining = (attotime_to_clocks(m_transfer_timer->remaining() * 2) + 1) / 2;
-	if (!read_clocks && source_clocks && m_cpu_wait_state_cb())
+	int const to_write = remaining + (m_transfer_timer->param() ? 2 : 0);
+	if (!read_clocks && cpu_first && (!slow || sprite))
+	{
+		// CPU-first grants leave no internal slot for general DMA when the
+		// CPU and sprite engine both make consecutive two-clock requests.
+		// Reserve ahead by the two clocks of the internal write phase.
+		if (slow && (remaining - m_cpu_phase_cb() <= 4 + 2))
+			delay_transfer(4);
+		else if (!slow && m_first_byte)
+		{
+			delay_transfer(3);
+			m_first_byte = false;
+		}
+		return std::exchange(m_wait_clocks, 0);
+	}
+	if (!read_clocks && sprite)
+	{
+		// With both engines active each DMA write reserves an extra slot.
+		// In wait-state mode it also displaces the next sprite access.
+		int const grant = to_write - m_cpu_phase_cb();
+		u8 wait = std::exchange(m_wait_clocks, 0);
+		if (!source_clocks || (grant > 0 && grant <= 4))
+		{
+			wait += slow ? 4 : 2;
+			if (slow && source_clocks)
+				delay_transfer(1);
+		}
+		return wait + 1;
+	}
+
+	// Low sources and reads that fit in two wait-state CPU cycles can
+	// interleave with internal accesses. Longer CPU reads extend the byte.
+	if (!source_clocks || (slow && source_clocks + 1 <= MIN_WAIT_READ_CLOCKS))
+	{
+		int const cycle = slow ? 4 : 3;
+		if (read_clocks > cycle)
+			delay_transfer(read_clocks - cycle);
+		return std::exchange(m_wait_clocks, 0);
+	}
+	if (!read_clocks && slow)
 	{
 		// Model the CPU using the last two clocks of each four-clock
 		// internal access. A two-clock DMA write already granted or
@@ -193,13 +247,13 @@ u8 xavix_dma_device::cpu_access(u8 read_clocks)
 		int const start = remaining - m_cpu_phase_cb() - m_wait_clocks - 2;
 		u8 wait = std::exchange(m_wait_clocks, 0);
 		if (start == 3)
-			m_transfer_timer->adjust(m_transfer_timer->remaining() + clocks_to_attotime(1), m_transfer_timer->param());
+			delay_transfer(1);
 		else if (start == 1 || start == 2)
 			wait += start;
 		return wait ? wait + 1 : 0;
 	}
 
-	int const to_write = remaining + (m_transfer_timer->param() ? 2 : 0);
+	int const period = source_clocks + 2;
 	int const slot = (to_write + period - m_cpu_phase_cb() - m_wait_clocks) % period + 1;
 
 	if (!read_clocks)
@@ -214,42 +268,40 @@ u8 xavix_dma_device::cpu_access(u8 read_clocks)
 		return std::exchange(m_wait_clocks, 0);
 	}
 
-	// A low-address transfer pauses for the CPU's external wait clocks.
 	// With two external requests the read phases share turnaround time.
-	// In steady state one pair takes the sum of the two programmed lengths.
-	u8 wait = std::exchange(m_wait_clocks, 0);
-	int delay = read_clocks - 3;
-	if (source_clocks)
-	{
-		// TODO: Measure contention for programmed read lengths below four.
-		if (source_clocks < 6 || read_clocks < 6)
-			return wait;
-
-		int const overlap = slot - 4;
-		wait += std::max(0, overlap);
-		delay = read_clocks - 6 + std::max(0, -overlap);
-	}
+	// In steady traffic one pair takes the sum of the programmed lengths.
+	int const overlap = slot - 4;
+	u8 const wait = std::exchange(m_wait_clocks, 0) + std::max(0, overlap);
+	int const delay = std::max(0, read_clocks - 6 + std::max(0, -overlap));
 	if (delay)
-		m_transfer_timer->adjust(m_transfer_timer->remaining() + clocks_to_attotime(delay), m_transfer_timer->param());
+		delay_transfer(delay);
 	return wait;
 }
 
 void xavix_dma_device::schedule_transfer(bool start)
 {
-	if (m_transfer_timer->enabled() || !BIT(m_ctrl, 0) || !get_u16le(m_len.data()))
+	if (m_external_release || m_transfer_timer->enabled() || !BIT(m_ctrl, 0) || !get_u16le(m_len.data()))
 		return;
 
 	// A read carries the following write delay in half-rate ticks.
 	// Keep fixed phases on half-rate edges for coincident CPU accesses.
 	if (!m_external_read_clocks_cb.isunset())
 	{
-		// With $7810 bit 1 set, allow a full CPU access to launch a ROM
-		// transfer and one turnaround clock between reads. Grant timing is inferred.
-		u8 const clocks = m_external_read_clocks_cb(source_address());
-		bool const shared = clocks && m_cpu_wait_state_cb();
-		u8 const setup = start ? (shared ? 4 : 2) + m_cpu_phase_cb() : shared;
+		// With $7810 bit 1 set, allow one turnaround clock between
+		// reads and at least two four-clock CPU cycles per byte.
+		u32 const address = source_address();
+		u8 const clocks = m_external_read_clocks_cb(address);
+		bool const slow = m_cpu_wait_state_cb();
+		u8 launch = 2;
+		u8 read = clocks ? clocks : LOW_READ_CLOCKS;
+		if (slow)
+		{
+			launch = clocks ? 3 : 1;
+			read = std::max<u8>(MIN_WAIT_READ_CLOCKS, clocks + 1);
+		}
+		u8 const setup = start ? launch + m_cpu_phase_cb() : 0;
 		m_first_byte = start;
-		m_transfer_timer->adjust(clocks_to_attotime(setup + (clocks ? clocks : LOW_READ_CLOCKS)), 1);
+		m_transfer_timer->adjust(clocks_to_attotime(setup + read + m_external_wait_cb(address)), 1);
 	}
 	else
 		m_transfer_timer->adjust(attotime::from_ticks(2, clock() / 2), 2);
@@ -295,10 +347,16 @@ TIMER_CALLBACK_MEMBER(xavix_dma_device::transfer_tick)
 		}
 
 		// On original XaviX the last byte is visible when Run clears.
-		// ROM transfers place the completion flag and IRQ about two clocks later.
 		m_ctrl &= ~0x01;
 		if (BIT(m_ctrl, 6))
-			m_completion_timer->adjust(clocks_to_attotime(2));
+		{
+			// After N low-source bytes, a poll at cycle 2N sees completion
+			// in wait-state mode. Otherwise it sees Run clear before IRQ.
+			u8 delay = 2;
+			if (!m_external_read_clocks_cb(source))
+				delay = m_cpu_wait_state_cb() ? 1 : 3;
+			m_completion_timer->adjust(clocks_to_attotime(delay));
+		}
 	}
 
 	u16 const destination = get_u16le(m_dst.data());

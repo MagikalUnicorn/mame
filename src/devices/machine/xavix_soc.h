@@ -103,6 +103,7 @@ protected:
 	required_device<xavix_video_device> m_video;
 
 private:
+	static constexpr u32 COLUMN_CLOCKS = 8 * xavix_video_device::PICTURE_PIXEL_CLOCKS;
 	static constexpr u32 BACKUP_RAM_SIZE = 0x1000;
 
 	void xavix_map(address_map &map) ATTR_COLD;
@@ -112,6 +113,7 @@ private:
 	u8 code_r(offs_t address);
 	u8 sample_external_data(u8 clocks, u8 data);
 	u8 dma_source_r(offs_t address);
+	u8 dma_wait_clocks(offs_t address);
 	void program_ram_w(offs_t offset, u8 data);
 	u8 read_low_bus_bypass(u32 address);
 	TIMER_CALLBACK_MEMBER(reset_changed);
@@ -127,6 +129,7 @@ private:
 	u8 sound_data_r(offs_t address);
 	TIMER_CALLBACK_MEMBER(bus_scanline);
 	void update_bus_demand();
+	u8 external_wait(u8 clocks, u32 idle);
 	u8 cpu_bus_access(u32 address, u8 read_clocks, u8 data);
 	u8 internal_arbiter_select_r(offs_t offset);
 	void internal_arbiter_select_w(offs_t offset, u8 data);
@@ -167,13 +170,19 @@ private:
 	u32 m_line_clocks;
 	u32 m_sound_reads;
 	u32 m_line_sound_reads;
+	std::array<u8, 256> m_sound_data;
+	u8 m_sound_position;
+	xavix_video_device::fetch_addresses m_graphics_fetches;
 	u32 m_tilemap_reads;
 	std::array<u32, 6> m_isolated_wait;
 	std::array<u32, 6> m_sustained_wait;
 	u32 m_internal_phase;
 	u32 m_external_phase;
-	bool m_last_external_read;
+	u8 m_external_arbiter_slot;
+	u32 m_row_bytes;
+	u32 m_external_idle;
 	u8 m_internal_arbiter_slot;
+	u8 m_sprite_dma_phase;
 	bool m_sprite_dma_requested;
 	u8 m_rom_access_ctrl;
 	u8 m_ram_access_ctrl;
