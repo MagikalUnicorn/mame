@@ -12,8 +12,8 @@
     The output stage holds shared sample/gain latches, output controls and four
     lanes of sample, gain and stereo volume. It integrates the clipped stereo
     level between latch changes within each slot and averages the frame into
-    PCM. A fixed-rate stream retains fractional phase across divider changes,
-    and CPU register accesses synchronize pending audio.
+    PCM. Stream samples and CPU register accesses both advance the sequencer
+    to their respective master clock positions.
 
 ***************************************************************************/
 
@@ -98,6 +98,7 @@ void xavix_sound_device::device_start()
 	save_item(NAME(m_rate_divider));
 	save_item(NAME(m_control_slot));
 	save_item(NAME(m_frame_phase));
+	save_item(NAME(m_next_phase));
 	save_item(NAME(m_output));
 	save_item(NAME(m_output_stage.sample_latch));
 	save_item(NAME(m_output_stage.gain_latch));
@@ -129,6 +130,7 @@ void xavix_sound_device::device_reset()
 	m_rate_divider = 0x0f;
 	m_control_slot = 0;
 	m_frame_phase = 0;
+	m_next_phase = attotime_to_clocks(machine().time()) + m_rate_divider + 1;
 	std::ranges::fill(m_output, 0);
 	m_output_stage.reset_controls();
 	update_descriptor_tap();
@@ -153,6 +155,7 @@ void xavix_sound_device::device_post_load()
 void xavix_sound_device::synchronize()
 {
 	m_stream->update();
+	advance_to(attotime_to_clocks(machine().time()));
 }
 
 void xavix_sound_device::update_descriptor_tap()
@@ -391,30 +394,70 @@ void xavix_sound_device::dac_control_w(u8 data)
 
 void xavix_sound_device::sound_stream_update(sound_stream &stream)
 {
-	// Register writes synchronize first, so every frame in this update uses the same latch clocks.
+	for (int output_sample = 0; output_sample < stream.samples(); output_sample++)
+	{
+		advance_to(attotime_to_clocks(stream.sample_to_time(stream.start_index() + output_sample)));
+		stream.put_int(OUTPUT_LEFT, output_sample, m_output[OUTPUT_LEFT], 32768);
+		stream.put_int(OUTPUT_RIGHT, output_sample, m_output[OUTPUT_RIGHT], 32768);
+	}
+}
+
+// The sequencer runs between stream samples. Each control voice takes 16
+// divider periods. A rate write affects the next reload, not the current one.
+void xavix_sound_device::advance_to(u64 now)
+{
+	if (now < m_next_phase)
+		return;
+
+	u32 const period = u32(m_rate_divider) + 1;
+	u64 const elapsed = (now - m_next_phase) / period + 1;
+	m_next_phase += elapsed * period;
+
+	u64 phases = m_frame_phase + elapsed;
+	for (;;)
+	{
+		if (m_frame_phase <= TEMPO_PHASE && phases > TEMPO_PHASE)
+		{
+			auto const &order = m_output_stage.parallel() ? PARALLEL_VOICE_ORDER : MULTIPLEX_VOICE_ORDER;
+			advance_tempo(order[m_control_slot]);
+		}
+		if (phases < VOICE_COUNT)
+			break;
+
+		render_frame();
+		phases -= VOICE_COUNT;
+		m_frame_phase = 0;
+	}
+	m_frame_phase = phases;
+}
+
+void xavix_sound_device::advance_tempo(u32 voice_index)
+{
+	// TODO: Determine how divider settings 0-2 affect access to the tempo counter.
+	voice_state &voice = m_voice[voice_index];
+	u32 const timer = voice_index & (TEMPO_TIMER_COUNT - 1);
+	if (BIT(m_irq_status, timer))
+	{
+		const u16 step = u16(m_tempo_rate[timer]) << 6;
+		const bool borrow = voice.tempo_counter < step;
+		voice.tempo_counter -= step;
+		if (voice_index < std::size(m_tempo_timer) && borrow)
+		{
+			m_irq_status |= 0x10 << voice_index;
+			LOGMASKED(LOG_TEMPO, "[tempo] %u latch pending=%02x\n", voice_index, m_irq_status >> 4);
+			update_irq();
+		}
+	}
+}
+
+void xavix_sound_device::render_frame()
+{
 	const u8 dac_control = m_output_stage.dac_control;
 	const int sample_clock = 3 - BIT(dac_control, 0, 2);
 	std::array<int, 6> events{ 13, 9, 3 + int(BIT(dac_control, 2, 3)), 3, sample_clock, sample_clock + int(BIT(dac_control, 5, 2)) };
 	std::ranges::sort(events, std::greater<int>());
 	const std::span<const int> event_clocks(events.begin(), std::unique(events.begin(), events.end()));
 
-	for (int output_sample = 0; output_sample < stream.samples(); output_sample++)
-	{
-		m_frame_phase += STREAM_TICKS_PER_SAMPLE;
-		const u32 divider = u32(m_rate_divider) + 1;
-		while (m_frame_phase >= divider)
-		{
-			m_frame_phase -= divider;
-			render_frame(event_clocks);
-		}
-
-		stream.put_int(OUTPUT_LEFT, output_sample, m_output[OUTPUT_LEFT], 32768);
-		stream.put_int(OUTPUT_RIGHT, output_sample, m_output[OUTPUT_RIGHT], 32768);
-	}
-}
-
-void xavix_sound_device::render_frame(std::span<const int> event_clocks)
-{
 	const auto &order = m_output_stage.parallel() ? PARALLEL_VOICE_ORDER : MULTIPLEX_VOICE_ORDER;
 	const u32 control_voice = order[m_control_slot & (VOICE_COUNT - 1)];
 
@@ -563,21 +606,6 @@ void xavix_sound_device::run_control_phase(u32 voice_index, u32 phase, envelope_
 	case LOAD_WAVE_LOOP_PHASE:
 		if (preset || update)
 			voice.wave_loop = descriptor_word_r(voice_index, DESCRIPTOR_WAVE_LOOP);
-		break;
-
-	case TEMPO_PHASE:
-		if (BIT(m_irq_status, voice_index & (TEMPO_TIMER_COUNT - 1)))
-		{
-			const u16 step = u16(m_tempo_rate[voice_index & (TEMPO_TIMER_COUNT - 1)]) << 6;
-			const bool borrow = voice.tempo_counter < step;
-			voice.tempo_counter -= step;
-			if (voice_index < std::size(m_tempo_timer) && borrow)
-			{
-				m_irq_status |= 0x10 << voice_index;
-				LOGMASKED(LOG_TEMPO, "[tempo] %u latch pending=%02x\n", voice_index, m_irq_status >> 4);
-				update_irq();
-			}
-		}
 		break;
 
 	case BEGIN_ENVELOPE_PHASE:
@@ -838,22 +866,20 @@ void xavix_sound_device::reschedule_tempo_timers(u8 timer_mask)
 		const auto &order = m_output_stage.parallel() ? PARALLEL_VOICE_ORDER : MULTIPLEX_VOICE_ORDER;
 		const u32 target_slot = std::ranges::find(order, index) - std::begin(order);
 
-		const u64 first_service = ((target_slot - m_control_slot) & (VOICE_COUNT - 1)) + 1;
-		const u64 frames = first_service + (u64(m_voice[index].tempo_counter) / step) * std::size(m_voice);
-
-		const u64 divider_clocks = frames * (u64(m_rate_divider) + 1);
-		// A shorter divider can leave this service overdue. The next stream
-		// sample consumes the retained phase; the timer must advance time.
-		const u64 clocks_needed = divider_clocks > m_frame_phase ? divider_clocks - m_frame_phase : 1;
-		const u64 samples = (clocks_needed + STREAM_TICKS_PER_SAMPLE - 1) / STREAM_TICKS_PER_SAMPLE;
-		m_tempo_timer[index]->adjust(attotime::from_ticks(samples, m_stream->sample_rate()), index);
+		// The tempo counter commits at the end of phase 6. Commands finish at phase 15.
+		constexpr u32 scan_phases = VOICE_COUNT * VOICE_COUNT;
+		u32 const target = target_slot * VOICE_COUNT + TEMPO_PHASE;
+		u32 const current = m_control_slot * VOICE_COUNT + m_frame_phase;
+		u64 const phases = ((target - current) & (scan_phases - 1))
+			+ (u64(m_voice[index].tempo_counter) / step) * scan_phases;
+		u64 const deadline = m_next_phase + phases * (m_rate_divider + 1);
+		m_tempo_timer[index]->adjust(clocks_to_attotime(deadline) - machine().time(), index);
 	}
 }
 
 TIMER_CALLBACK_MEMBER(xavix_sound_device::tempo_timer_tick)
 {
-	// Updating the stream performs the counter subtraction and IRQ callback;
-	// re-arm from the resulting counter and fractional frame phase.
+	// Re-arm after the sequencer has processed the borrow and raised the IRQ.
 	synchronize();
 	reschedule_tempo_timers(1U << param);
 }

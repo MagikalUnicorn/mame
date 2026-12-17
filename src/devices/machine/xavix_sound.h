@@ -231,7 +231,9 @@ private:
 	u16 descriptor_word_r(u32 voice, u32 field) { return u16(descriptor_byte_r(voice, field)) | (u16(descriptor_byte_r(voice, field + 1)) << 8); }
 	void descriptor_byte_w(u32 voice, u32 field, u8 data) { m_descriptors.write_byte((u16(m_work_page) << 8) | (voice << 4) | field, data); }
 
-	void render_frame(std::span<const int> event_clocks);
+	void advance_to(u64 now);
+	void advance_tempo(u32 voice_index);
+	void render_frame();
 	voice_output advance_wave(u32 voice);
 	void run_control_phase(u32 voice, u32 phase, envelope_update &envelope);
 	void advance_envelope(u32 voice, output_channel channel, envelope_update &envelope, u16 decay_source);
@@ -250,7 +252,8 @@ private:
 	u8 m_work_page;
 	u8 m_rate_divider;
 	u8 m_control_slot;
-	u16 m_frame_phase;
+	u8 m_frame_phase;
+	u64 m_next_phase;
 	s32 m_output[OUTPUT_CHANNEL_COUNT];
 	output_stage m_output_stage;
 
