@@ -253,10 +253,10 @@ u8 xavix_device::finish_read(u32 address, u8 data)
 		return data;
 
 	u8 const clocks = m_external_read_clocks_cb(address);
-	u8 wait = m_bus_access_cb.isnull() ? 0 : m_bus_access_cb(address, clocks);
 	if (clocks && !m_external_data_cb.isnull())
 		data = m_external_data_cb(clocks, data);
 
+	u8 wait = m_bus_access_cb.isnull() ? 0 : m_bus_access_cb(address, clocks, data);
 	if (clocks > m_clock_divider)
 		wait += clocks - m_clock_divider;
 	else if (!clocks && m_lowbus_wait_cb())
@@ -376,7 +376,7 @@ void xavix_device::mi_xavix::write_banked(uint32_t adr, uint8_t val)
 	if (m_base->machine().side_effects_disabled() || m_base->access_to_be_redone_noclear())
 		return;
 
-	u8 const extra = m_base->m_bus_access_cb.isnull() ? 0 : m_base->m_bus_access_cb(adr, 0);
+	u8 const extra = m_base->m_bus_access_cb.isnull() ? 0 : m_base->m_bus_access_cb(adr, 0, val);
 	if (wait || extra)
 		m_base->add_wait_clocks(1);
 }

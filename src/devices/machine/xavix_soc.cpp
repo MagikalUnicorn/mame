@@ -201,6 +201,8 @@ void xavix_soc_device::device_add_mconfig(machine_config &config)
 	m_maincpu->set_bus_access_callback(*this, FUNC(xavix_soc_device::cpu_bus_access));
 	m_maincpu->set_addrmap(xavix_device::AS_LOW_BUS, *this, &xavix_soc_device::xavix_lowbus_map);
 	configure_common(config, xavix_generation::ORIGINAL);
+	m_math->open_bus_callback().set([this] () { return m_cpu_data; });
+	m_intc->open_bus_callback().set([this] () { return m_cpu_data; });
 	m_sound->sample_read_callback().set(FUNC(xavix_soc_device::sound_data_r));
 	m_dma->source_read_callback().set(FUNC(xavix_soc_device::dma_source_r));
 	// Low-address transfers take six master clocks per byte, including the two-clock write.
@@ -322,6 +324,7 @@ void xavix_soc_device::device_start()
 	{
 		m_bus_timer = timer_alloc(FUNC(xavix_soc_device::bus_scanline), this);
 		save_item(NAME(m_external_data));
+		save_item(NAME(m_cpu_data));
 		save_item(NAME(m_line_clocks));
 		save_item(NAME(m_sound_reads));
 		save_item(NAME(m_line_sound_reads));
@@ -359,6 +362,7 @@ void xavix_soc_device::device_reset()
 	m_external_data = 0xff;
 	if (m_bus_timer)
 	{
+		m_cpu_data = 0;
 		m_sound_reads = 0;
 		m_line_sound_reads = 0;
 		m_tilemap_reads = 0;
@@ -576,8 +580,12 @@ void xavix_soc_device::update_bus_demand()
 	m_external_reads = m_line_sound_reads + fetches.tile_bytes + fetches.sprite_bytes + 2 * fetches.sprite_rows;
 }
 
-u8 xavix_soc_device::cpu_bus_access(u32 address, u8 read_clocks)
+u8 xavix_soc_device::cpu_bus_access(u32 address, u8 read_clocks, u8 data)
 {
+	// Undriven register bits retain the preceding CPU byte, including the
+	// dummy read during an indexed page crossing.
+	m_cpu_data = data;
+
 	// With bit 1 set, sprite DMA averages one byte per four-clock internal access
 	// and three per eight-clock ROM read. Model one CPU slot per access.
 	// TODO: Verify the first grant and contention at other ROM read lengths.

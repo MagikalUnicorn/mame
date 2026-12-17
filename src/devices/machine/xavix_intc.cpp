@@ -8,7 +8,7 @@
     are acknowledged by their owning peripherals.
 
     TODO:
-    - Establish the meaning, if any, of IRQ summary bits 0-1.
+    - Verify whether IRQ summary bits 0-1 also float on later generations.
 
 ***************************************************************************/
 
@@ -24,6 +24,7 @@ DEFINE_DEVICE_TYPE(XAVIX_INTC, xavix_intc_device, "xavix_intc", "XaviX Interrupt
 xavix_intc_device::xavix_intc_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock)
 	: device_t(mconfig, XAVIX_INTC, tag, owner, clock)
 	, m_irq_cb(*this)
+	, m_open_bus_cb(*this, 0)
 	, m_irq_source(0)
 {
 }
@@ -81,11 +82,12 @@ u8 xavix_intc_device::irq_source_r()
 	          bit 7 to update its wheel accumulator.
 	   0x04 - ADC conversion IRQ, enabled and acknowledged through 0x7b81.
 	          rad_mtrk checks this source and acknowledges it by reading/writing 0x7b81.
-	   0x02, 0x01 - Not identified or observed. */
+	   0x02, 0x01 - Undriven on original XaviX. */
 
+	u8 const data = m_irq_source | (m_open_bus_cb() & 0x03);
 	if (!machine().side_effects_disabled())
-		LOGMASKED(LOG_IRQ, "%s: irq_source_r %02x\n", machine().describe_context(), m_irq_source);
-	return m_irq_source;
+		LOGMASKED(LOG_IRQ, "%s: irq_source_r %02x\n", machine().describe_context(), data);
+	return data;
 }
 
 void xavix_intc_device::irq_source_w(u8 data)

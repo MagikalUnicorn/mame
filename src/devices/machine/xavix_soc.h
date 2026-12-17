@@ -129,7 +129,7 @@ private:
 	u8 sound_data_r(offs_t address);
 	TIMER_CALLBACK_MEMBER(bus_scanline);
 	void update_bus_demand();
-	u8 cpu_bus_access(u32 address, u8 read_clocks);
+	u8 cpu_bus_access(u32 address, u8 read_clocks, u8 data);
 	u8 internal_arbiter_select_r(offs_t offset);
 	void internal_arbiter_select_w(offs_t offset, u8 data);
 	u8 internal_arbiter_ctrl_r();
@@ -164,6 +164,7 @@ private:
 	address_map_constructor m_external_map;
 
 	u8 m_external_data;
+	u8 m_cpu_data;
 	emu_timer *m_bus_timer;
 	u32 m_line_clocks;
 	u32 m_sound_reads;

@@ -21,6 +21,7 @@ public:
 
 	xavix_intc_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock = 0);
 
+	auto open_bus_callback() { return m_open_bus_cb.bind(); }
 	auto irq_callback() { return m_irq_cb.bind(); }
 	void map(address_map &map) ATTR_COLD;
 	s16 interrupt_vector_r(int source, int low_byte);
@@ -55,6 +56,7 @@ private:
 	void irq_vector_hi_w(u8 data);
 
 	devcb_write_line m_irq_cb;
+	devcb_read8 m_open_bus_cb;
 	u8 m_irq_source;
 	u8 m_vector_enable;
 	u8 m_nmi_vector_lo;

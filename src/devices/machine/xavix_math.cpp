@@ -13,8 +13,6 @@
 
     TODO:
     - Model result latency if it becomes observable.
-    - Account for bus-dependent bits when reading the original XaviX
-      shift and multiply control registers.
 
 ***************************************************************************/
 
@@ -31,6 +29,7 @@ DEFINE_DEVICE_TYPE(XAVIX_MATH, xavix_math_device, "xavix_math", "XaviX Math Unit
 xavix_math_device::xavix_math_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock, xavix_generation generation)
 	: device_t(mconfig, XAVIX_MATH, tag, owner, clock)
 	, m_generation(generation)
+	, m_open_bus_cb(*this, 0)
 {
 }
 
@@ -38,7 +37,7 @@ void xavix_math_device::map(address_map &map)
 {
 	if (m_generation == xavix_generation::ORIGINAL)
 	{
-		map(0x0, 0x0).lr8(NAME([this] () { return m_shift_ctrl; })).w(FUNC(xavix_math_device::original_shift_w));
+		map(0x0, 0x0).lr8(NAME([this] () -> u8 { return m_shift_ctrl | (m_open_bus_cb() & 0x30); })).w(FUNC(xavix_math_device::original_shift_w));
 		map(0x1, 0x1).lrw8(NAME([this] () { return m_shift_data; }), NAME([this] (u8 data) { m_shift_data = data; }));
 	}
 	else
@@ -137,7 +136,7 @@ u8 xavix_math_device::shift_result_r()
 
 u8 xavix_math_device::multiplier_ctrl_r()
 {
-	return m_multiplier_ctrl & 0x83;
+	return (m_multiplier_ctrl & 0x83) | (m_open_bus_cb() & 0x7c);
 }
 
 void xavix_math_device::multiplier_ctrl_w(u8 data)
