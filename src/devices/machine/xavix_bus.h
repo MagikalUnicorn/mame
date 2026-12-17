@@ -1,0 +1,101 @@
+// license:BSD-3-Clause
+// copyright-holders:David Haywood, MagikalUnicorn
+
+#ifndef MAME_MACHINE_XAVIX_BUS_H
+#define MAME_MACHINE_XAVIX_BUS_H
+
+#pragma once
+
+#include "xavix_generation.h"
+#include "xavix_video.h"
+
+#include <array>
+
+class xavix_dma_device;
+class xavix_sound_device;
+
+class xavix_bus_device : public device_t
+{
+public:
+	xavix_bus_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock, xavix_generation generation = xavix_generation::SUPER_XAVIX);
+
+	void set_clients(
+			required_device<xavix_video_device> const &video,
+			required_device<xavix_sound_device> const &sound,
+			required_device<xavix_dma_device> const &dma) ATTR_COLD;
+	auto cpu_phase_callback() { return m_cpu_phase_cb.bind(); }
+	auto external_read_clocks_callback() { return m_external_read_clocks_cb.bind(); }
+	auto graphics_read_callback() { return m_graphics_read_cb.bind(); }
+
+	void map(address_map &map) ATTR_COLD;
+
+	int cpu_wait_r() const;
+	u8 cpu_access(bool external, u8 read_clocks);
+	u8 dma_read_clocks(offs_t source, bool start);
+	u8 dma_completion_clocks(offs_t source);
+	u8 dma_sample_r(u8 last_data);
+	void sprite_access();
+	void sound_read(u8 data);
+	void update_bus_demand();
+
+protected:
+	virtual void device_start() override ATTR_COLD;
+	virtual void device_reset() override ATTR_COLD;
+
+private:
+	static constexpr u8 LOW_READ_CLOCKS = 4;
+	static constexpr u8 MIN_WAIT_READ_CLOCKS = 6;
+	static constexpr u32 COLUMN_CLOCKS = 8 * xavix_video_device::PICTURE_PIXEL_CLOCKS;
+
+	TIMER_CALLBACK_MEMBER(bus_scanline);
+	void advance_internal_slot() { m_internal_arbiter_slot = (m_internal_arbiter_slot + 1) & 0x0f; }
+	bool dma_pending() const;
+	u8 arbitrate_dma(u8 read_clocks, u8 phase, bool cpu_first);
+	u8 external_wait(u8 clocks, u32 idle);
+	u8 internal_arbiter_select_r(offs_t offset);
+	void internal_arbiter_select_w(offs_t offset, u8 data);
+	u8 internal_arbiter_ctrl_r();
+	void internal_arbiter_ctrl_w(u8 data);
+	u8 external_arbiter_select_r(offs_t offset);
+	void external_arbiter_select_w(offs_t offset, u8 data);
+	u8 external_arbiter_ctrl_r();
+	void external_arbiter_ctrl_w(u8 data);
+
+	xavix_generation const m_generation;
+	required_device<xavix_video_device> m_video;
+	required_device<xavix_sound_device> m_sound;
+	required_device<xavix_dma_device> m_dma;
+	devcb_read8 m_cpu_phase_cb;
+	devcb_read8 m_external_read_clocks_cb;
+	devcb_read8 m_graphics_read_cb;
+
+	std::array<u8, 16> m_internal_arbiter_select;
+	u8 m_internal_arbiter_ctrl;
+	std::array<u8, 8> m_external_arbiter_select;
+	u8 m_external_arbiter_ctrl;
+
+	emu_timer *m_bus_timer;
+	u32 m_line_clocks;
+	u32 m_sound_reads;
+	u32 m_line_sound_reads;
+	std::array<u8, 256> m_sound_data;
+	u8 m_sound_position;
+	xavix_video_device::fetch_addresses m_graphics_fetches;
+	u32 m_tilemap_reads;
+	std::array<u32, 6> m_isolated_wait;
+	std::array<u32, 6> m_sustained_wait;
+	u32 m_internal_phase;
+	u32 m_external_phase;
+	u8 m_external_arbiter_slot;
+	u32 m_row_bytes;
+	u32 m_external_idle;
+	u8 m_internal_arbiter_slot;
+	u8 m_cpu_wait_clocks;
+	bool m_first_dma_byte;
+	u8 m_sprite_dma_phase;
+	bool m_sprite_dma_requested;
+};
+
+DECLARE_DEVICE_TYPE(XAVIX_BUS, xavix_bus_device)
+
+#endif // MAME_MACHINE_XAVIX_BUS_H

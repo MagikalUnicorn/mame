@@ -19,6 +19,7 @@
 #include <string>
 #include <utility>
 
+class xavix_bus_device;
 class xavix_device;
 class xavix_dma_device;
 class xavix_intc_device;
@@ -36,11 +37,7 @@ public:
 		m_external_map_device = &object;
 		m_external_map = address_map_constructor(map, object.tag(), &downcast<U &>(object));
 	}
-	template <typename T> void set_screen(T &&tag)
-	{
-		m_screen.set_tag(std::forward<T>(tag));
-		m_video.lookup()->set_screen(m_screen);
-	}
+	template <typename T> void set_screen(T &&tag) { m_video.lookup()->set_screen(std::forward<T>(tag)); }
 	template <typename T> void set_palette(T &&tag) { m_video.lookup()->set_palette(std::forward<T>(tag)); }
 	template <typename T> void set_gfx_region(T &&tag) { m_video.lookup()->set_gfx_region(std::forward<T>(tag)); }
 	void set_video_standard(xavix_video_device::video_standard standard) { m_video.lookup()->set_video_standard(standard); }
@@ -91,6 +88,7 @@ protected:
 	void configure_common(machine_config &config, xavix_generation generation) ATTR_COLD;
 	virtual void configure_io(machine_config &config) ATTR_COLD;
 
+	required_device<xavix_bus_device> m_bus;
 	required_device<xavix_device> m_maincpu;
 	required_device<xavix_intc_device> m_intc;
 	required_device<xavix_io_device> m_io;
@@ -103,7 +101,6 @@ protected:
 	required_device<xavix_video_device> m_video;
 
 private:
-	static constexpr u32 COLUMN_CLOCKS = 8 * xavix_video_device::PICTURE_PIXEL_CLOCKS;
 	static constexpr u32 BACKUP_RAM_SIZE = 0x1000;
 
 	void xavix_map(address_map &map) ATTR_COLD;
@@ -113,7 +110,6 @@ private:
 	u8 code_r(offs_t address);
 	u8 sample_external_data(u8 clocks, u8 data);
 	u8 dma_source_r(offs_t address);
-	u8 dma_wait_clocks(offs_t address);
 	void program_ram_w(offs_t offset, u8 data);
 	u8 read_low_bus_bypass(u32 address);
 	TIMER_CALLBACK_MEMBER(reset_changed);
@@ -127,18 +123,7 @@ private:
 	void external_map_ctrl_w(u8 data);
 	void refresh_external_bus_ctrl();
 	u8 sound_data_r(offs_t address);
-	TIMER_CALLBACK_MEMBER(bus_scanline);
-	void update_bus_demand();
-	u8 external_wait(u8 clocks, u32 idle);
 	u8 cpu_bus_access(u32 address, u8 read_clocks, u8 data);
-	u8 internal_arbiter_select_r(offs_t offset);
-	void internal_arbiter_select_w(offs_t offset, u8 data);
-	u8 internal_arbiter_ctrl_r();
-	void internal_arbiter_ctrl_w(u8 data);
-	u8 external_arbiter_select_r(offs_t offset);
-	void external_arbiter_select_w(offs_t offset, u8 data);
-	u8 external_arbiter_ctrl_r();
-	void external_arbiter_ctrl_w(u8 data);
 	u8 sleep_ctrl_r();
 	void sleep_ctrl_w(u8 data);
 	u8 power_status_r();
@@ -150,7 +135,6 @@ private:
 	void schedule_watchdog();
 	TIMER_CALLBACK_MEMBER(watchdog_expired);
 
-	required_device<screen_device> m_screen;
 	required_shared_ptr<u8> m_mainram;
 	devcb_read8 m_lightgun_read_cb;
 	devcb_read8 m_power_read_cb;
@@ -166,31 +150,9 @@ private:
 
 	u8 m_external_data;
 	u8 m_cpu_data;
-	emu_timer *m_bus_timer;
-	u32 m_line_clocks;
-	u32 m_sound_reads;
-	u32 m_line_sound_reads;
-	std::array<u8, 256> m_sound_data;
-	u8 m_sound_position;
-	xavix_video_device::fetch_addresses m_graphics_fetches;
-	u32 m_tilemap_reads;
-	std::array<u32, 6> m_isolated_wait;
-	std::array<u32, 6> m_sustained_wait;
-	u32 m_internal_phase;
-	u32 m_external_phase;
-	u8 m_external_arbiter_slot;
-	u32 m_row_bytes;
-	u32 m_external_idle;
-	u8 m_internal_arbiter_slot;
-	u8 m_sprite_dma_phase;
-	bool m_sprite_dma_requested;
 	u8 m_rom_access_ctrl;
 	u8 m_ram_access_ctrl;
 	u8 m_external_map_ctrl;
-	std::array<u8, 16> m_internal_arbiter_select;
-	u8 m_internal_arbiter_ctrl;
-	std::array<u8, 8> m_external_arbiter_select;
-	u8 m_external_arbiter_ctrl;
 	u8 m_sleep_ctrl;
 	u8 m_power_ctrl;
 	bool m_watchdog_port_mode;
