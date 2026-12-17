@@ -330,7 +330,8 @@ void xavix_soc_device::device_start()
 		save_item(NAME(m_sound_reads));
 		save_item(NAME(m_line_sound_reads));
 		save_item(NAME(m_tilemap_reads));
-		save_item(NAME(m_external_reads));
+		save_item(NAME(m_isolated_wait));
+		save_item(NAME(m_sustained_wait));
 		save_item(NAME(m_internal_phase));
 		save_item(NAME(m_external_phase));
 		save_item(NAME(m_last_external_read));
@@ -367,7 +368,8 @@ void xavix_soc_device::device_reset()
 		m_sound_reads = 0;
 		m_line_sound_reads = 0;
 		m_tilemap_reads = 0;
-		m_external_reads = 0;
+		m_isolated_wait.fill(0);
+		m_sustained_wait.fill(0);
 		m_internal_phase = 0;
 		m_external_phase = 0;
 		m_last_external_read = false;
@@ -576,9 +578,37 @@ void xavix_soc_device::update_bus_demand()
 	auto const fetches = m_video->scanline_fetches();
 	m_tilemap_reads = fetches.map_reads;
 
-	// On original XaviX a one-byte sprite row costs about three tile bytes.
-	// Approximate the excess as setup per row.
-	m_external_reads = m_line_sound_reads + fetches.tile_bytes + fetches.sprite_bytes + 2 * fetches.sprite_rows;
+	// Single-byte sprite rows cost about three single-byte tiles. Only the
+	// first request in a burst can overlap the CPU turnaround.
+	u32 const first = m_line_sound_reads + fetches.tile_rows + 3 * fetches.sprite_rows;
+	u32 const extra_tile_bytes = fetches.tile_bytes - fetches.tile_rows;
+	u32 const extra_sprite_bytes = fetches.sprite_bytes - fetches.sprite_rows;
+	u32 const reads = first + extra_tile_bytes + extra_sprite_bytes;
+
+	// Cache the delays at lengths 3..8 in 16.16 clocks.
+	// TODO: Measure mixed transfer lengths and the two shortest settings.
+	for (u32 length = 3; length <= 8; ++length)
+	{
+		u32 const occupied = std::min(m_line_clocks, reads * length);
+		// An isolated read waits half a transfer on average when the bus is occupied.
+		m_isolated_wait[length - 3] = (occupied * (length + 1) << 15) / m_line_clocks;
+
+		u32 const queued = 2 * first * occupied / m_line_clocks;
+		u32 busy = first * (length - 2) + queued + extra_tile_bytes * length;
+		if (extra_sprite_bytes && (busy < m_line_clocks))
+		{
+			// Wide sprite rows have about four times the effect of tile
+			// bursts at low load. Estimate their share of the remaining
+			// bandwidth as requests overlap at higher load.
+			u32 const free = m_line_clocks - busy;
+			busy += 4 * extra_sprite_bytes * length * free / (free + 4 * fetches.sprite_bytes * length);
+		}
+		// The heaviest measured load leaves about one twelfth of the CPU
+		// throughput. Bound unmeasured loads at that point.
+		u32 const limit = xavix_device::MAX_READ_STRETCH;
+		busy = std::min(busy, m_line_clocks * (limit - 1) / limit);
+		m_sustained_wait[length - 3] = (length + 2) * ((busy << 16) / (m_line_clocks - busy));
+	}
 }
 
 u8 xavix_soc_device::cpu_bus_access(u32 address, u8 read_clocks, u8 data)
@@ -615,28 +645,11 @@ u8 xavix_soc_device::cpu_bus_access(u32 address, u8 read_clocks, u8 data)
 			return std::max<u8>(1, dma_wait);
 		}
 	}
-	else if (m_external_reads && (read_clocks > 4))
+	else if (read_clocks > 4)
 	{
-		// Estimate contention over a scanline in 16.16 master clocks.
-		// TODO: Measure mixed transfer lengths and the two shortest settings.
-		u32 const length = read_clocks - 2;
-		u32 const occupied = std::min(m_line_clocks, m_external_reads * length);
-		if (consecutive)
-		{
-			// Sustained ROM reads lose about 2/3/4 clocks per competing
-			// request at lengths 4/5/6. Two clocks can overlap CPU turnaround
-			// unless another request is queued. Limit the estimate to one
-			// intervening transfer per CPU read.
-			u32 const queued = 2 * m_external_reads * occupied / m_line_clocks;
-			u32 const busy = std::min(m_line_clocks / 2, m_external_reads * (length - 2) + queued);
-			m_external_phase += read_clocks * ((busy << 16) / (m_line_clocks - busy));
-		}
-		else
-		{
-			// An isolated read waits for an average of (length + 1) / 2
-			// clocks if the bus is occupied.
-			m_external_phase += (occupied * (length + 1) << 15) / m_line_clocks;
-		}
+		// Read lengths 3..8 include two more clocks for CPU turnaround.
+		auto const &waits = consecutive ? m_sustained_wait : m_isolated_wait;
+		m_external_phase += waits[read_clocks - 5];
 		u8 const wait = m_external_phase >> 16;
 		m_external_phase &= 0xffff;
 		return std::max(wait, dma_wait);

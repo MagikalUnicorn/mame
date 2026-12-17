@@ -142,9 +142,10 @@ offs_t xavix_device::pc_to_external(u16 pc)
 
 u32 xavix_device::execute_max_cycles() const noexcept
 {
-	// Allow one competing transfer on original XaviX (20/3), including
-	// the fraction carried from the previous access. XaviX2000 uses 8/2.
-	return m6502_device::execute_max_cycles() * (m_bus_access_cb.isnull() ? 4 : 7);
+	// The longest original XaviX read takes ten clocks before contention.
+	// Allow for the fraction carried from the previous access. XaviX2000 uses 8/2.
+	u32 const cycles = (10 * MAX_READ_STRETCH + CLOCK_DIVIDER - 1) / CLOCK_DIVIDER;
+	return m6502_device::execute_max_cycles() * (m_bus_access_cb.isnull() ? 4 : cycles);
 }
 
 void xavix_device::write_codebank_stack(uint32_t addr, uint8_t data)

@@ -778,7 +778,12 @@ auto xavix_video_device::scanline_fetches() const -> fetch_demand
 	{
 		result.map_reads += for_each_tile(layer, line, line, [&result] (tile_data const &tile, int, int, int row, bool)
 		{
-			result.tile_bytes += tile.external_bytes(row);
+			u32 const bytes = tile.external_bytes(row);
+			if (bytes)
+			{
+				result.tile_bytes += bytes;
+				++result.tile_rows;
+			}
 		});
 	}
 

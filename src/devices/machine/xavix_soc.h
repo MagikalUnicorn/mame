@@ -170,7 +170,8 @@ private:
 	u32 m_sound_reads;
 	u32 m_line_sound_reads;
 	u32 m_tilemap_reads;
-	u32 m_external_reads;
+	std::array<u32, 6> m_isolated_wait;
+	std::array<u32, 6> m_sustained_wait;
 	u32 m_internal_phase;
 	u32 m_external_phase;
 	bool m_last_external_read;

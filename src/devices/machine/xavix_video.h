@@ -29,6 +29,7 @@ public:
 	{
 		u32 map_reads;
 		u32 tile_bytes;
+		u32 tile_rows;
 		u32 sprite_bytes;
 		u32 sprite_rows;
 	};
