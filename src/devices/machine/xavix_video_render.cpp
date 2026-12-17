@@ -776,7 +776,7 @@ auto xavix_video_device::scanline_fetches() const -> fetch_demand
 	// TODO: Measure inline header traffic and the fetch phase within the line.
 	for (int layer = 0; layer < 2; ++layer)
 	{
-		result.map_reads += for_each_tile(layer, line, line, [&result] (tile_data const &tile, int, int, int row, bool)
+		u32 const map_reads = for_each_tile(layer, line, line, [&result] (tile_data const &tile, int, int, int row, bool)
 		{
 			u32 const bytes = tile.external_bytes(row);
 			if (bytes)
@@ -785,6 +785,9 @@ auto xavix_video_device::scanline_fetches() const -> fetch_demand
 				++result.tile_rows;
 			}
 		});
+		// Two equally sized maps slow CPU RAM accesses as much as one.
+		// Assume their fetch slots overlap when the sizes differ.
+		result.map_reads = std::max(result.map_reads, map_reads);
 	}
 
 	for (int i = 0; i < SPRITE_COUNT; ++i)

@@ -624,7 +624,7 @@ u8 xavix_soc_device::cpu_bus_access(u32 address, u8 read_clocks, u8 data)
 	bool const consecutive = std::exchange(m_last_external_read, read_clocks != 0);
 	if (!external)
 	{
-		// RAM loops lose about one master clock per tilemap plane read.
+		// RAM loops lose about one master clock per tilemap fetch slot.
 		// Assume this fits within any wait already imposed by sprite DMA or $7810.
 		m_internal_phase += xavix_device::CLOCK_DIVIDER * m_tilemap_reads;
 		if (m_internal_phase >= m_line_clocks)
