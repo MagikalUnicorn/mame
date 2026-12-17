@@ -14,8 +14,8 @@
       per-line counter changes.
     - Verify output delay, sampling phase and NTSC/PAL bitmap origins on
       hardware.
-    - Determine the purpose of inline-header bit 1 and zero low-page
-      tile-source reads.
+    - Determine the purpose of inline-header bit 1.
+    - Verify page zero as a tile source outside original XaviX mode 0.
     - Recheck the remaining arena-boundary discrepancies in Monster
       Truck, Snowboard and Taito Nostalgia.
 
@@ -395,6 +395,8 @@ u32 xavix_video_device::for_each_tile(int layer, int first, int last, Visitor &&
 	u8 const mode = regs[TILEMAP_CTRL] & 0x07;
 	u8 const attribute_source = regs[TILEMAP_CTRL] & (TILEMAP_ATTRIBUTES | TILEMAP_INLINE_HEADER);
 	bool const use_inline_header = attribute_source == TILEMAP_INLINE_HEADER;
+	// In original XaviX 8-bit mode, page zero selects the start of internal RAM.
+	bool const read_low = regs[TILEMAP_PLANE_LOW] || ((mode == 0) && (type() == XAVIX_VIDEO));
 
 	tile_data const defaults{
 		.address = 0,
@@ -438,11 +440,7 @@ u32 xavix_video_device::for_each_tile(int layer, int first, int last, Visitor &&
 				return m_video_read_cb(address);
 			};
 
-			u32 tile = 0;
-			// Every observed zero low-page selector is part of a transient blank setup with all tile-plane
-			// selectors zero.  Treat it as a clear byte; whether hardware instead reads page zero remains unknown.
-			if (regs[TILEMAP_PLANE_LOW] != 0x00)
-				tile = read_plane(regs[TILEMAP_PLANE_LOW]);
+			u32 tile = read_low ? read_plane(regs[TILEMAP_PLANE_LOW]) : 0;
 
 			// The 8-bit tile-number mode has no middle tile plane.
 			if (mode != 0x00)
