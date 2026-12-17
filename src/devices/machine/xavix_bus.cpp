@@ -417,7 +417,9 @@ u8 xavix_bus_device::cpu_access(bool external, u8 read_clocks)
 	}
 
 	bool const was_requested = std::exchange(m_sprite_dma_requested, m_video->sprite_dma_active());
-	if (m_sprite_dma_requested && !m_internal_arbiter_ctrl && !dma_pending())
+	// A CPU launch shares its first slot with the control write. Keep
+	// granting during CPU accesses so an odd ROM read cannot add a byte.
+	if (m_sprite_dma_requested && !m_video->sprite_dma_cpu_started() && !m_internal_arbiter_ctrl && !dma_pending())
 		m_video->run_sprite_dma();
 	else if (m_sprite_dma_requested)
 	{

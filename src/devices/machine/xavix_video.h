@@ -53,6 +53,7 @@ public:
 	u8 read_low_bus_bypass(u32 address);
 	fetch_demand scanline_fetches() const;
 	int sprite_dma_active() const { return (m_sprite_dma_ctrl & SPRITE_DMA_RUN) != 0; }
+	bool sprite_dma_cpu_started() const { return m_sprite_dma_cpu_started; }
 	void run_sprite_dma();
 	void grant_sprite_dma(u32 bytes, u32 clocks, bool shared);
 
@@ -272,6 +273,7 @@ protected:
 	u8 m_sprite_dma_row;
 	u8 m_sprite_dma_ctrl;
 	bool m_sprite_dma_shared;
+	bool m_sprite_dma_cpu_started;
 	u8 m_sprite_dma_write;
 	emu_timer *m_sprite_dma_timer;
 	u8 m_arena_start;

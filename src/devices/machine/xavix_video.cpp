@@ -256,6 +256,7 @@ void xavix_video_device::device_start()
 	if (type() == XAVIX_VIDEO)
 	{
 		save_item(NAME(m_sprite_dma_shared));
+		save_item(NAME(m_sprite_dma_cpu_started));
 		save_item(NAME(m_sprite_dma_write));
 	}
 	save_item(NAME(m_arena_start));
@@ -344,6 +345,7 @@ void xavix_video_device::device_reset()
 	m_sprite_dma_row = 0;
 	m_sprite_dma_ctrl = 0;
 	m_sprite_dma_shared = false;
+	m_sprite_dma_cpu_started = false;
 	m_sprite_dma_write = 0;
 	m_sprite_dma_timer->adjust(attotime::never);
 	std::fill_n(&m_tilemap1_regs[0], TILEMAP_REGISTER_COUNT, 0x00);
@@ -684,7 +686,11 @@ void xavix_video_device::sprite_dma_ctrl_w(u8 data)
 	m_sprite_dma_count = m_sprite_dma_len;
 	m_sprite_dma_row = 0;
 	if (start)
+	{
+		// General DMA can also write the control register, outside a CPU cycle.
+		m_sprite_dma_cpu_started = machine().scheduler().currently_executing() && !machine().side_effects_disabled();
 		m_sprite_dma_timer->adjust(clocks_to_attotime(SPRITE_DMA_BYTE_CLOCKS));
+	}
 	update_video_irq_source();
 
 	LOG("%s: sprite DMA ctrl=%02x src=%04x plane=%u count=%u\n",
