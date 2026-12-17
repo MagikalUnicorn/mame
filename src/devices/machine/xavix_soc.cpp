@@ -204,6 +204,7 @@ void xavix_soc_device::device_add_mconfig(machine_config &config)
 	m_math->open_bus_callback().set([this] () { return m_cpu_data; });
 	m_intc->open_bus_callback().set([this] () { return m_cpu_data; });
 	m_sound->sample_read_callback().set(FUNC(xavix_soc_device::sound_data_r));
+	m_dma->cpu_wait_state_callback().set([this] () -> int { return BIT(m_internal_arbiter_ctrl, 1); });
 	m_dma->cpu_phase_callback().set(m_maincpu, FUNC(xavix_device::bus_phase));
 	m_dma->source_read_callback().set(FUNC(xavix_soc_device::dma_source_r));
 	m_dma->external_read_clocks_callback().set([this] (offs_t address) { return external_read_clocks(address, 2); });

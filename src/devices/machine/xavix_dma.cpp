@@ -35,6 +35,7 @@ DEFINE_DEVICE_TYPE(XAVIX_DMA, xavix_dma_device, "xavix_dma", "XaviX DMA Controll
 xavix_dma_device::xavix_dma_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock)
 	: device_t(mconfig, XAVIX_DMA, tag, owner, clock)
 	, m_cpu_phase_cb(*this, 0)
+	, m_cpu_wait_state_cb(*this, 0)
 	, m_external_read_clocks_cb(*this, 0)
 	, m_source_read_cb(*this, 0)
 	, m_destination_write_cb(*this)
@@ -184,6 +185,20 @@ u8 xavix_dma_device::cpu_access(u8 read_clocks)
 	int const source_clocks = m_external_read_clocks_cb(source_address());
 	int const period = (source_clocks ? source_clocks : LOW_READ_CLOCKS) + 2;
 	int const remaining = (attotime_to_clocks(m_transfer_timer->remaining() * 2) + 1) / 2;
+	if (!read_clocks && source_clocks && m_cpu_wait_state_cb())
+	{
+		// Model the CPU using the last two clocks of each four-clock
+		// internal access. A two-clock DMA write already granted or
+		// starting at the same time holds the CPU. A later one waits.
+		int const start = remaining - m_cpu_phase_cb() - m_wait_clocks - 2;
+		u8 wait = std::exchange(m_wait_clocks, 0);
+		if (start == 3)
+			m_transfer_timer->adjust(m_transfer_timer->remaining() + clocks_to_attotime(1), m_transfer_timer->param());
+		else if (start == 1 || start == 2)
+			wait += start;
+		return wait ? wait + 1 : 0;
+	}
+
 	int const to_write = remaining + (m_transfer_timer->param() ? 2 : 0);
 	int const slot = (to_write + period - m_cpu_phase_cb() - m_wait_clocks) % period + 1;
 
@@ -228,9 +243,11 @@ void xavix_dma_device::schedule_transfer(bool start)
 	// Keep fixed phases on half-rate edges for coincident CPU accesses.
 	if (!m_external_read_clocks_cb.isunset())
 	{
-		// Start the first read on the last clock of the CPU command write.
+		// With $7810 bit 1 set, allow a full CPU access to launch a ROM
+		// transfer and one turnaround clock between reads. Grant timing is inferred.
 		u8 const clocks = m_external_read_clocks_cb(source_address());
-		u8 const setup = start ? 2 + m_cpu_phase_cb() : 0;
+		bool const shared = clocks && m_cpu_wait_state_cb();
+		u8 const setup = start ? (shared ? 4 : 2) + m_cpu_phase_cb() : shared;
 		m_first_byte = start;
 		m_transfer_timer->adjust(clocks_to_attotime(setup + (clocks ? clocks : LOW_READ_CLOCKS)), 1);
 	}

@@ -18,6 +18,7 @@ public:
 	// An unbound clock callback selects fixed timing for both phases.
 	// A bound callback returns zero for low-bus sources.
 	auto cpu_phase_callback() { return m_cpu_phase_cb.bind(); }
+	auto cpu_wait_state_callback() { return m_cpu_wait_state_cb.bind(); }
 	auto external_read_clocks_callback() { return m_external_read_clocks_cb.bind(); }
 	auto source_read_callback() { return m_source_read_cb.bind(); }
 	auto destination_write_callback() { return m_destination_write_cb.bind(); }
@@ -54,6 +55,7 @@ private:
 	TIMER_CALLBACK_MEMBER(completion_tick);
 
 	devcb_read8 m_cpu_phase_cb;
+	devcb_read_line m_cpu_wait_state_cb;
 	devcb_read8 m_external_read_clocks_cb;
 	devcb_read8 m_source_read_cb;
 	devcb_write8 m_destination_write_cb;
