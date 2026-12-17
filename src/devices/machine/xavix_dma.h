@@ -51,6 +51,7 @@ private:
 	void complete_transfer(bool acknowledge = false);
 	void update_irq();
 	TIMER_CALLBACK_MEMBER(transfer_tick);
+	TIMER_CALLBACK_MEMBER(completion_tick);
 
 	devcb_read8 m_cpu_phase_cb;
 	devcb_read8 m_external_read_clocks_cb;
@@ -69,6 +70,7 @@ private:
 	bool m_in_destination_callback;
 	bool m_destination_written;
 	emu_timer *m_transfer_timer;
+	emu_timer *m_completion_timer;
 };
 
 DECLARE_DEVICE_TYPE(XAVIX_DMA, xavix_dma_device)

@@ -14,7 +14,7 @@
     Later generations retain the approximate four clocks per phase.
 
     TODO:
-    - Verify exact grant, completion and interrupt edges during bursts.
+    - Verify exact grants and completion timing for low-bus sources.
     - Measure contention with video and sound, and timing on later generations.
 
 ***************************************************************************/
@@ -39,6 +39,7 @@ xavix_dma_device::xavix_dma_device(const machine_config &mconfig, const char *ta
 	, m_source_read_cb(*this, 0)
 	, m_destination_write_cb(*this)
 	, m_irq_cb(*this)
+	, m_completion_timer(nullptr)
 {
 }
 
@@ -63,6 +64,7 @@ void xavix_dma_device::device_start()
 	save_item(NAME(m_pending_data));
 	if (!m_external_read_clocks_cb.isunset())
 	{
+		m_completion_timer = timer_alloc(FUNC(xavix_dma_device::completion_tick), this);
 		save_item(NAME(m_wait_clocks));
 		save_item(NAME(m_first_byte));
 	}
@@ -81,6 +83,8 @@ void xavix_dma_device::device_reset()
 	m_in_destination_callback = false;
 	m_destination_written = false;
 	m_transfer_timer->enable(false);
+	if (m_completion_timer)
+		m_completion_timer->enable(false);
 	update_irq();
 }
 
@@ -96,7 +100,11 @@ void xavix_dma_device::ctrl_w(u8 data)
 	LOG("%s: dma_ctrl_w %02x\n", machine().describe_context(), data);
 
 	if (BIT(data, 7) || !BIT(data, 6))
+	{
 		m_ctrl &= ~0x80;
+		if (m_completion_timer)
+			m_completion_timer->enable(false);
+	}
 
 	// Interrupt enable is a level control; Run and completion are status bits.
 	m_ctrl = (m_ctrl & 0x81) | (data & 0x40);
@@ -243,35 +251,50 @@ void xavix_dma_device::update_irq()
 	m_irq_cb((m_ctrl & 0xc0) == 0xc0);
 }
 
+TIMER_CALLBACK_MEMBER(xavix_dma_device::completion_tick)
+{
+	m_ctrl |= 0x80;
+	update_irq();
+}
+
 TIMER_CALLBACK_MEMBER(xavix_dma_device::transfer_tick)
 {
-	if (!param)
+	if (param)
 	{
-		u16 const destination = get_u16le(m_dst.data());
-		u8 const data = m_pending_data;
-		// The destination may be a DMA register. Complete this phase before
-		// the callback, giving destination-register writes priority over the
-		// counter increment, including writes that leave its value unchanged.
-		assert(!m_in_destination_callback);
-		m_in_destination_callback = true;
-		m_destination_write_cb(destination, data);
-		m_in_destination_callback = false;
-		if (!m_destination_written)
-			put_u16le(m_dst.data(), (destination + 1) & 0x7fff);
-		m_destination_written = false;
-		schedule_transfer();
-	}
-	else if (BIT(m_ctrl, 0) && get_u16le(m_len.data()))
-	{
+		if (!BIT(m_ctrl, 0) || !get_u16le(m_len.data()))
+			return;
+
 		u32 const source = source_address();
 		u16 const remaining = get_u16le(m_len.data()) - 1;
 		m_pending_data = m_source_read_cb(source);
-		m_transfer_timer->adjust(attotime::from_ticks(param, clock() / 2));
 		put_u24le(m_src.data(), (source + 1) & 0xffffff);
 		put_u16le(m_len.data(), remaining);
-		// Completion reports the last source read; its buffered destination
-		// write still occurs even if software acknowledges or starts again.
-		if (!remaining)
-			complete_transfer();
+		if (remaining || !m_completion_timer)
+		{
+			m_transfer_timer->adjust(attotime::from_ticks(param, clock() / 2));
+			if (!remaining)
+				complete_transfer();
+			return;
+		}
+
+		// On original XaviX the last byte is visible when Run clears.
+		// ROM transfers place the completion flag and IRQ about two clocks later.
+		m_ctrl &= ~0x01;
+		if (BIT(m_ctrl, 6))
+			m_completion_timer->adjust(clocks_to_attotime(2));
 	}
+
+	u16 const destination = get_u16le(m_dst.data());
+	u8 const data = m_pending_data;
+	// The destination may be a DMA register. Complete this phase before
+	// the callback, giving destination-register writes priority over the
+	// counter increment, including writes that leave its value unchanged.
+	assert(!m_in_destination_callback);
+	m_in_destination_callback = true;
+	m_destination_write_cb(destination, data);
+	m_in_destination_callback = false;
+	if (!m_destination_written)
+		put_u16le(m_dst.data(), (destination + 1) & 0x7fff);
+	m_destination_written = false;
+	schedule_transfer();
 }
