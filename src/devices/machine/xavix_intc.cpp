@@ -8,7 +8,8 @@
     are acknowledged by their owning peripherals.
 
     TODO:
-    - Verify whether IRQ summary bits 0-1 also float on later generations.
+    - Verify whether vector enable bits 1-7 and IRQ summary bits 0-1
+      also float on later generations.
 
 ***************************************************************************/
 
@@ -98,7 +99,7 @@ void xavix_intc_device::irq_source_w(u8 data)
 
 u8 xavix_intc_device::vector_enable_r()
 {
-	return m_vector_enable;
+	return m_vector_enable | (m_open_bus_cb() & 0xfe);
 }
 
 void xavix_intc_device::vector_enable_w(u8 data)
