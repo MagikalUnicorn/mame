@@ -92,6 +92,7 @@ private:
 	u8 m_internal_arbiter_slot;
 	u8 m_cpu_wait_clocks;
 	bool m_first_dma_byte;
+	u8 m_low_dma_irq_clocks;
 	u8 m_sprite_dma_phase;
 	bool m_sprite_dma_requested;
 };

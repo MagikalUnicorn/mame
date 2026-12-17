@@ -82,6 +82,7 @@ void xavix_bus_device::device_start()
 		save_item(NAME(m_internal_arbiter_slot));
 		save_item(NAME(m_cpu_wait_clocks));
 		save_item(NAME(m_first_dma_byte));
+		save_item(NAME(m_low_dma_irq_clocks));
 		save_item(NAME(m_sprite_dma_phase));
 		save_item(NAME(m_sprite_dma_requested));
 	}
@@ -111,6 +112,7 @@ void xavix_bus_device::device_reset()
 		m_internal_arbiter_slot = 0;
 		m_cpu_wait_clocks = 0;
 		m_first_dma_byte = false;
+		m_low_dma_irq_clocks = xavix_device::CLOCK_DIVIDER;
 		m_sprite_dma_phase = 0;
 		m_sprite_dma_requested = false;
 		screen_device &screen = m_video->screen();
@@ -266,7 +268,15 @@ u8 xavix_bus_device::dma_read_clocks(offs_t source, bool start)
 	}
 	m_first_dma_byte = start;
 	if (start)
-		read += launch + m_cpu_phase_cb();
+	{
+		u8 const phase = m_cpu_phase_cb();
+		read += launch + phase;
+
+		// After N low-source bytes a poll at cycle 2N sees the last write.
+		// In normal mode Done and IRQ appear one CPU cycle later. In
+		// wait-state mode the same poll already sees both signals.
+		m_low_dma_irq_clocks = BIT(m_internal_arbiter_ctrl, 1) ? 1 : xavix_device::CLOCK_DIVIDER + 1 - phase;
+	}
 
 	// A single tile byte fits in the turnaround between DMA reads.
 	// A low source samples the bus without driving an address.
@@ -277,11 +287,7 @@ u8 xavix_bus_device::dma_read_clocks(offs_t source, bool start)
 
 u8 xavix_bus_device::dma_completion_clocks(offs_t source)
 {
-	// After N low-source bytes, a poll at cycle 2N sees completion
-	// in wait-state mode. Otherwise it sees Run clear before IRQ.
-	if (!m_external_read_clocks_cb(source))
-		return BIT(m_internal_arbiter_ctrl, 1) ? 1 : 3;
-	return 2;
+	return m_external_read_clocks_cb(source) ? 2 : m_low_dma_irq_clocks;
 }
 
 u8 xavix_bus_device::arbitrate_dma(u8 read_clocks, u8 phase, bool cpu_first)
@@ -305,7 +311,10 @@ u8 xavix_bus_device::arbitrate_dma(u8 read_clocks, u8 phase, bool cpu_first)
 			m_dma->delay_transfer(4);
 		else if (!slow && m_first_dma_byte)
 		{
-			m_dma->delay_transfer(3);
+			// CPU priority defers the data by one cycle, leaving just
+			// the final clock before the completion signal.
+			m_dma->delay_transfer(xavix_device::CLOCK_DIVIDER);
+			m_low_dma_irq_clocks = 1;
 			m_first_dma_byte = false;
 		}
 		return std::exchange(m_cpu_wait_clocks, 0);
