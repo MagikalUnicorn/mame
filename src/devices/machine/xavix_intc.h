@@ -6,6 +6,8 @@
 
 #pragma once
 
+#include "xavix_generation.h"
+
 class xavix_intc_device : public device_t
 {
 public:
@@ -19,21 +21,14 @@ public:
 		IRQ_SOUND = 0x80
 	};
 
-	xavix_intc_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock = 0);
+	xavix_intc_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock, xavix_generation generation = xavix_generation::SUPER_XAVIX);
 
 	auto open_bus_callback() { return m_open_bus_cb.bind(); }
 	auto irq_callback() { return m_irq_cb.bind(); }
 	void map(address_map &map) ATTR_COLD;
 	s16 interrupt_vector_r(int source, int low_byte);
 
-	template <u8 Mask> void irq_w(int state)
-	{
-		if (state)
-			m_irq_source |= Mask;
-		else
-			m_irq_source &= ~Mask;
-		update_irq_line();
-	}
+	template <u8 Mask> void irq_w(int state) { set_source(Mask, state); }
 
 protected:
 	// device_t implementation
@@ -41,7 +36,9 @@ protected:
 	virtual void device_reset() override ATTR_COLD;
 
 private:
-	void update_irq_line();
+	void set_source(u8 mask, int state);
+	TIMER_CALLBACK_MEMBER(assert_irq);
+
 	u8 irq_source_r();
 	void irq_source_w(u8 data);
 	u8 vector_enable_r();
@@ -57,6 +54,8 @@ private:
 
 	devcb_write_line m_irq_cb;
 	devcb_read8 m_open_bus_cb;
+	xavix_generation const m_generation;
+	emu_timer *m_irq_timer;
 	u8 m_irq_source;
 	u8 m_vector_enable;
 	u8 m_nmi_vector_lo;

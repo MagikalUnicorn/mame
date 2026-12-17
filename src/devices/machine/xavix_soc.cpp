@@ -241,7 +241,7 @@ void xavix_soc_device::configure_common(machine_config &config, xavix_generation
 	m_maincpu->set_addrmap(AS_PROGRAM, *this, &xavix_soc_device::xavix_map);
 	m_maincpu->set_addrmap(xavix_device::AS_EXTERNAL_BUS, *this, &xavix_soc_device::xavix_extbus_map);
 
-	XAVIX_INTC(config, m_intc);
+	XAVIX_INTC(config, m_intc, DERIVED_CLOCK(1, 1), generation);
 	m_intc->irq_callback().set_inputline(m_maincpu, xavix_device::IRQ_LINE);
 	m_maincpu->set_interrupt_vector_callback(m_intc, FUNC(xavix_intc_device::interrupt_vector_r));
 

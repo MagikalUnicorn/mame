@@ -22,10 +22,12 @@
 
 DEFINE_DEVICE_TYPE(XAVIX_INTC, xavix_intc_device, "xavix_intc", "XaviX Interrupt Controller")
 
-xavix_intc_device::xavix_intc_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock)
+xavix_intc_device::xavix_intc_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock, xavix_generation generation)
 	: device_t(mconfig, XAVIX_INTC, tag, owner, clock)
 	, m_irq_cb(*this)
 	, m_open_bus_cb(*this, 0)
+	, m_generation(generation)
+	, m_irq_timer(nullptr)
 	, m_irq_source(0)
 {
 }
@@ -42,6 +44,9 @@ void xavix_intc_device::map(address_map &map)
 
 void xavix_intc_device::device_start()
 {
+	if (m_generation == xavix_generation::ORIGINAL)
+		m_irq_timer = timer_alloc(FUNC(xavix_intc_device::assert_irq), this);
+
 	save_item(NAME(m_irq_source));
 	save_item(NAME(m_vector_enable));
 	save_item(NAME(m_nmi_vector_lo));
@@ -58,12 +63,43 @@ void xavix_intc_device::device_reset()
 	m_nmi_vector_hi = 0;
 	m_irq_vector_lo = 0;
 	m_irq_vector_hi = 0;
-	update_irq_line();
+	m_irq_cb(m_irq_source && (!m_irq_timer || !m_irq_timer->enabled()));
 }
 
-void xavix_intc_device::update_irq_line()
+void xavix_intc_device::set_source(u8 mask, int state)
 {
+	bool const was_active = m_irq_source != 0;
+	if (state)
+		m_irq_source |= mask;
+	else
+		m_irq_source &= ~mask;
+
+	if (m_irq_timer)
+	{
+		if (was_active == (m_irq_source != 0))
+			return;
+
+		// On original XaviX a timer or ADC request coinciding with the CPU
+		// sampling boundary misses it. Model this on the combined IRQ line
+		// using the CPU clock so rounding matches the execution scheduler.
+		if (m_irq_source)
+		{
+			m_irq_timer->adjust(attotime::from_ticks(1, clock() / 3));
+			return;
+		}
+		// A request withdrawn before sampling never drove the CPU line.
+		if (m_irq_timer->enabled())
+		{
+			m_irq_timer->enable(false);
+			return;
+		}
+	}
 	m_irq_cb(m_irq_source != 0);
+}
+
+TIMER_CALLBACK_MEMBER(xavix_intc_device::assert_irq)
+{
+	m_irq_cb(1);
 }
 
 u8 xavix_intc_device::irq_source_r()
