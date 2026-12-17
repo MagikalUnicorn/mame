@@ -173,6 +173,8 @@ private:
 	u32 m_internal_phase;
 	u32 m_external_phase;
 	bool m_last_external_read;
+	u8 m_internal_arbiter_slot;
+	bool m_sprite_dma_requested;
 	u8 m_rom_access_ctrl;
 	u8 m_ram_access_ctrl;
 	u8 m_external_map_ctrl;
