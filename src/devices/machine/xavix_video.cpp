@@ -36,11 +36,11 @@ DEFINE_DEVICE_TYPE(XAVIX2000_VIDEO, xavix2000_video_device, "xavix2000_video", "
 DEFINE_DEVICE_TYPE(SUPERXAVIX_VIDEO, superxavix_video_device, "superxavix_video", "SuperXaviX Video")
 
 xavix_video_device::xavix_video_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock)
-	: xavix_video_device(mconfig, XAVIX_VIDEO, tag, owner, clock, 1)
+	: xavix_video_device(mconfig, XAVIX_VIDEO, tag, owner, clock, 1, noise_mode::SERIAL)
 {
 }
 
-xavix_video_device::xavix_video_device(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, u32 clock, int video_hres_scale)
+xavix_video_device::xavix_video_device(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, u32 clock, int video_hres_scale, noise_mode noise)
 	: device_t(mconfig, type, tag, owner, clock)
 	, device_video_interface(mconfig, *this)
 	, device_gfx_interface(mconfig, *this)
@@ -61,16 +61,18 @@ xavix_video_device::xavix_video_device(const machine_config &mconfig, device_typ
 	, m_video_standard(video_standard::NTSC)
 	, m_video_hres_scale(video_hres_scale)
 	, m_gfx_region(*this, finder_base::DUMMY_TAG)
+	, m_noise_mode(noise)
 {
 }
 
+// TODO: Verify whether XaviX2000 shares the original serial noise output.
 xavix2000_video_device::xavix2000_video_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock)
-	: xavix_video_device(mconfig, XAVIX2000_VIDEO, tag, owner, clock, 1)
+	: xavix_video_device(mconfig, XAVIX2000_VIDEO, tag, owner, clock, 1, noise_mode::SERIAL)
 {
 }
 
 superxavix_video_device::superxavix_video_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock)
-	: xavix_video_device(mconfig, SUPERXAVIX_VIDEO, tag, owner, clock, PICTURE_PIXEL_CLOCKS / OUTPUT_PIXEL_CLOCKS)
+	: xavix_video_device(mconfig, SUPERXAVIX_VIDEO, tag, owner, clock, PICTURE_PIXEL_CLOCKS / OUTPUT_PIXEL_CLOCKS, noise_mode::PARALLEL)
 	, m_graphics_read_cb(*this)
 	, m_bitmap_read_cb(*this)
 	, m_extended_segment_regs(*this, "extended_segment_regs")

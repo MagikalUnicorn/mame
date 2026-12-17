@@ -180,7 +180,11 @@ u16 xavix_video_device::apply_color_effect(u16 data, u8 noise) const
 		lightness = BIT(lightness, 1, 4);
 	if (control & COLOR_EFFECT_INVERT)
 		lightness = (~lightness - 16) & 0x3f;
-	lightness ^= noise & (control >> 5);
+
+	// Full noise on original XaviX merges grey levels 16 and 24, and 32 and 40.
+	// SuperXaviX applies the mask one bit lower, to lightness bits 0-2.
+	noise &= control >> 5;
+	lightness ^= (m_noise_mode == noise_mode::SERIAL) ? (noise << 1) : noise;
 
 	data = replace_pen_hue(data, hue);
 	data = replace_pen_saturation(data, saturation);
@@ -241,9 +245,31 @@ void xavix_video_device::draw_output(screen_device &screen, bitmap_rgb32 &bitmap
 	}
 
 	u32 state = video_noise_state();
+	u8 noise = 0;
 	// Retain fractional master clocks scaled by ATTOSECONDS_PER_SECOND.
 	u64 clock_phase = 0;
 	u64 const scaled_clocks_per_pixel = u64(screen.pixel_period().as_attoseconds()) * clock();
+	auto const next_noise = [this, &state, &noise, &clock_phase, scaled_clocks_per_pixel] ()
+	{
+		if (m_noise_mode == noise_mode::SERIAL)
+			noise = ((noise << 1) | BIT(state, 0)) & (COLOR_EFFECT_NOISE_LEVELS - 1);
+		else
+			noise = bitswap<COLOR_EFFECT_NOISE_BITS>(state, 11, 7, 0);
+
+		clock_phase += scaled_clocks_per_pixel;
+		u32 const clocks = clock_phase / ATTOSECONDS_PER_SECOND;
+		clock_phase %= ATTOSECONDS_PER_SECOND;
+		state = advance_video_noise_state(state, clocks);
+		return noise;
+	};
+
+	// Original XaviX noise follows a three-pixel shift pattern. Prime the
+	// window even for single-pixel reads. The generator phase is unknown.
+	if (m_noise_mode == noise_mode::SERIAL)
+	{
+		for (u32 i = 1; i < COLOR_EFFECT_NOISE_BITS; ++i)
+			next_noise();
+	}
 
 	for (int y = cliprect.top(); y <= cliprect.bottom(); ++y)
 	{
@@ -255,15 +281,7 @@ void xavix_video_device::draw_output(screen_device &screen, bitmap_rgb32 &bitmap
 			pen_t const *const colors = span_palette(span, y);
 			u32 const noise_stride = (colors == palette) ? 0 : entries;
 			for (int x = edges[span]; x < edges[span + 1]; ++x)
-			{
-				u8 const noise = bitswap<COLOR_EFFECT_NOISE_BITS>(state, 11, 7, 0);
-				pixels[x] = colors[noise * noise_stride + pens[x]];
-
-				clock_phase += scaled_clocks_per_pixel;
-				u32 const clocks = clock_phase / ATTOSECONDS_PER_SECOND;
-				clock_phase %= ATTOSECONDS_PER_SECOND;
-				state = advance_video_noise_state(state, clocks);
-			}
+				pixels[x] = colors[next_noise() * noise_stride + pens[x]];
 		}
 	}
 }

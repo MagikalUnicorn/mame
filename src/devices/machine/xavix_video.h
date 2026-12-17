@@ -68,6 +68,7 @@ protected:
 	static constexpr u32 COLOR_EFFECT_NOISE_LEVELS = 1U << COLOR_EFFECT_NOISE_BITS;
 
 	enum class palette_plane { SH, L };
+	enum class noise_mode { SERIAL, PARALLEL };
 
 	enum tilemap_register : u32
 	{
@@ -196,7 +197,7 @@ protected:
 		u32 m_bits = 0;
 	};
 
-	xavix_video_device(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, u32 clock, int video_hres_scale);
+	xavix_video_device(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, u32 clock, int video_hres_scale, noise_mode noise);
 
 	// device_t implementation
 	virtual void device_start() override ATTR_COLD;
@@ -372,6 +373,7 @@ private:
 	rectangle m_raster_visible;
 	emu_timer *m_vblank_start_timer;
 	emu_timer *m_vblank_end_timer;
+	noise_mode const m_noise_mode;
 	std::unique_ptr<pen_t[]> m_color_effect_palette;
 	bool m_color_effect_palette_valid;
 	std::array<s16, PALETTE_BANK_ENTRIES / 16> m_transparent_pens;
