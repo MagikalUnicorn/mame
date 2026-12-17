@@ -247,6 +247,18 @@ uint8_t xavix_device::mi_xavix::read_banked(uint32_t adr)
 	return m_base->finish_read(adr, m_base->read_banked_data_raw(adr));
 }
 
+u8 xavix_device::read_interrupt_vector(u16 address)
+{
+	if (!m_interrupt_vector_callback.isnull())
+	{
+		// A2 is high for IRQ and low for NMI. The low byte is at the even address.
+		s16 const data = m_interrupt_vector_callback(BIT(address, 2), !BIT(address, 0));
+		if (data >= 0)
+			return finish_read(address & 0x7fff, data);
+	}
+	return read_arg(address);
+}
+
 u8 xavix_device::finish_read(u32 address, u8 data)
 {
 	if (machine().side_effects_disabled() || access_to_be_redone_noclear())

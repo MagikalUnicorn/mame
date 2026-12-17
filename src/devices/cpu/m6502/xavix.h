@@ -245,6 +245,7 @@ protected:
 	bool m_use_separate_codebank_stack;
 
 private:
+	u8 read_interrupt_vector(u16 address);
 	u8 finish_read(u32 address, u8 data);
 	void add_wait_clocks(u8 clocks);
 
