@@ -32,6 +32,7 @@ public:
 	auto external_read_clocks_callback() { return m_external_read_clocks_cb.bind(); }
 	template <typename... T> void set_external_data_callback(T &&... args) { m_external_data_cb.set(std::forward<T>(args)...); }
 	template <typename... T> void set_bus_access_callback(T &&... args) { m_bus_access_cb.set(std::forward<T>(args)...); }
+	u8 bus_phase() const { return m_external_clock_remainder; }
 	auto lowbus_wait_callback() { return m_lowbus_wait_cb.bind(); }
 	void set_data_address_mask(u32 mask) { m_data_address_mask = mask; }
 

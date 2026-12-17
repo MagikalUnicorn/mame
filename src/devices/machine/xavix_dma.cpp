@@ -9,11 +9,13 @@
 
     Original XaviX ROM transfers take the programmed read time plus two
     master clocks per byte. Uncontended low-bus transfers take six clocks
-    per byte. The split between read and write is inferred. Later
-    generations retain the approximate four clocks per phase.
+    per byte. The read/write split and shared slots are inferred from
+    polling and transfer progress with the CPU running in RAM and ROM.
+    Later generations retain the approximate four clocks per phase.
 
     TODO:
-    - Model bus bursts and contention.
+    - Verify exact grant, completion and interrupt edges during bursts.
+    - Measure contention with video and sound, and timing on later generations.
 
 ***************************************************************************/
 
@@ -23,6 +25,7 @@
 #include "util/multibyte.h"
 
 #include <algorithm>
+#include <utility>
 
 #define VERBOSE 0
 #include "logmacro.h"
@@ -31,7 +34,8 @@ DEFINE_DEVICE_TYPE(XAVIX_DMA, xavix_dma_device, "xavix_dma", "XaviX DMA Controll
 
 xavix_dma_device::xavix_dma_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock)
 	: device_t(mconfig, XAVIX_DMA, tag, owner, clock)
-	, m_source_read_clocks_cb(*this, 0)
+	, m_cpu_phase_cb(*this, 0)
+	, m_external_read_clocks_cb(*this, 0)
 	, m_source_read_cb(*this, 0)
 	, m_destination_write_cb(*this)
 	, m_irq_cb(*this)
@@ -57,6 +61,11 @@ void xavix_dma_device::device_start()
 	save_item(NAME(m_ctrl));
 	save_item(NAME(m_mode));
 	save_item(NAME(m_pending_data));
+	if (!m_external_read_clocks_cb.isunset())
+	{
+		save_item(NAME(m_wait_clocks));
+		save_item(NAME(m_first_byte));
+	}
 }
 
 void xavix_dma_device::device_reset()
@@ -67,6 +76,8 @@ void xavix_dma_device::device_reset()
 	m_ctrl = 0;
 	m_mode = 0;
 	m_pending_data = 0;
+	m_wait_clocks = 0;
+	m_first_byte = false;
 	m_in_destination_callback = false;
 	m_destination_written = false;
 	m_transfer_timer->enable(false);
@@ -97,7 +108,7 @@ void xavix_dma_device::ctrl_w(u8 data)
 	if (get_u16le(m_len.data()))
 	{
 		m_ctrl |= 0x01;
-		schedule_transfer();
+		schedule_transfer(!m_in_destination_callback);
 	}
 	else if (!m_mode)
 		complete_transfer(BIT(data, 7));
@@ -149,16 +160,72 @@ void xavix_dma_device::mode_w(u8 data)
 	m_mode = data & 1;
 }
 
-void xavix_dma_device::schedule_transfer()
+u32 xavix_dma_device::source_address() const
+{
+	return get_u24le(m_src.data());
+}
+
+u8 xavix_dma_device::cpu_access(u8 read_clocks)
+{
+	if (!BIT(m_ctrl, 0) || !m_transfer_timer->enabled())
+		return std::exchange(m_wait_clocks, 0);
+
+	// Estimate the grant relative to the next destination write. A source
+	// read still has the two-clock write ahead of it. Round to the nearest
+	// master clock and include the current clock at the boundary.
+	int const source_clocks = m_external_read_clocks_cb(source_address());
+	int const period = (source_clocks ? source_clocks : LOW_READ_CLOCKS) + 2;
+	int const remaining = (attotime_to_clocks(m_transfer_timer->remaining() * 2) + 1) / 2;
+	int const to_write = remaining + (m_transfer_timer->param() ? 2 : 0);
+	int const slot = (to_write + period - m_cpu_phase_cb() - m_wait_clocks) % period + 1;
+
+	if (!read_clocks)
+	{
+		// Internal accesses coinciding with a byte boundary lose a clock.
+		// Charge whole CPU cycles during the burst and carry the remainder
+		// to the next external access or the end of the transfer.
+		if (!m_first_byte && slot == period)
+			++m_wait_clocks;
+		if (m_wait_clocks < 3)
+			return 0;
+		return std::exchange(m_wait_clocks, 0);
+	}
+
+	// A low-address transfer pauses for the CPU's external wait clocks.
+	// With two external requests the read phases share turnaround time.
+	// In steady state one pair takes the sum of the two programmed lengths.
+	u8 wait = std::exchange(m_wait_clocks, 0);
+	int delay = read_clocks - 3;
+	if (source_clocks)
+	{
+		// TODO: Measure contention for programmed read lengths below four.
+		if (source_clocks < 6 || read_clocks < 6)
+			return wait;
+
+		int const overlap = slot - 4;
+		wait += std::max(0, overlap);
+		delay = read_clocks - 6 + std::max(0, -overlap);
+	}
+	if (delay)
+		m_transfer_timer->adjust(m_transfer_timer->remaining() + clocks_to_attotime(delay), m_transfer_timer->param());
+	return wait;
+}
+
+void xavix_dma_device::schedule_transfer(bool start)
 {
 	if (m_transfer_timer->enabled() || !BIT(m_ctrl, 0) || !get_u16le(m_len.data()))
 		return;
 
 	// A read carries the following write delay in half-rate ticks.
 	// Keep fixed phases on half-rate edges for coincident CPU accesses.
-	u8 const clocks = m_source_read_clocks_cb(get_u24le(m_src.data()));
-	if (clocks)
-		m_transfer_timer->adjust(clocks_to_attotime(clocks), 1);
+	if (!m_external_read_clocks_cb.isunset())
+	{
+		// Start the first read on the last clock of the CPU command write.
+		u8 const clocks = m_external_read_clocks_cb(source_address());
+		u8 const setup = start ? 2 + m_cpu_phase_cb() : 0;
+		m_first_byte = start;
+		m_transfer_timer->adjust(clocks_to_attotime(setup + (clocks ? clocks : LOW_READ_CLOCKS)), 1);
+	}
 	else
 		m_transfer_timer->adjust(attotime::from_ticks(2, clock() / 2), 2);
 }
@@ -196,7 +263,7 @@ TIMER_CALLBACK_MEMBER(xavix_dma_device::transfer_tick)
 	}
 	else if (BIT(m_ctrl, 0) && get_u16le(m_len.data()))
 	{
-		u32 const source = get_u24le(m_src.data());
+		u32 const source = source_address();
 		u16 const remaining = get_u16le(m_len.data()) - 1;
 		m_pending_data = m_source_read_cb(source);
 		m_transfer_timer->adjust(attotime::from_ticks(param, clock() / 2));

@@ -204,9 +204,9 @@ void xavix_soc_device::device_add_mconfig(machine_config &config)
 	m_math->open_bus_callback().set([this] () { return m_cpu_data; });
 	m_intc->open_bus_callback().set([this] () { return m_cpu_data; });
 	m_sound->sample_read_callback().set(FUNC(xavix_soc_device::sound_data_r));
+	m_dma->cpu_phase_callback().set(m_maincpu, FUNC(xavix_device::bus_phase));
 	m_dma->source_read_callback().set(FUNC(xavix_soc_device::dma_source_r));
-	// Low-address transfers take six master clocks per byte, including the two-clock write.
-	m_dma->source_read_clocks_callback().set([this] (offs_t address) { return external_access(address) ? external_read_clocks(address, 2) : 4; });
+	m_dma->external_read_clocks_callback().set([this] (offs_t address) { return external_read_clocks(address, 2); });
 }
 
 void xavix2000_soc_device::device_add_mconfig(machine_config &config)
@@ -592,8 +592,13 @@ u8 xavix_soc_device::cpu_bus_access(u32 address, u8 read_clocks, u8 data)
 	if (BIT(m_internal_arbiter_ctrl, 1) && m_video->sprite_dma_active())
 		m_video->defer_sprite_dma();
 
+	bool const external = external_access(address);
+	u8 dma_wait = 0;
+	if (m_dma->cpu_wait_pending() && (read_clocks || !external))
+		dma_wait = m_dma->cpu_access(read_clocks);
+
 	bool const consecutive = std::exchange(m_last_external_read, read_clocks != 0);
-	if (!external_access(address))
+	if (!external)
 	{
 		// RAM loops lose about one master clock per tilemap plane read.
 		// Assume this fits within any wait already imposed by sprite DMA or $7810.
@@ -601,7 +606,7 @@ u8 xavix_soc_device::cpu_bus_access(u32 address, u8 read_clocks, u8 data)
 		if (m_internal_phase >= m_line_clocks)
 		{
 			m_internal_phase -= m_line_clocks;
-			return 1;
+			return std::max<u8>(1, dma_wait);
 		}
 	}
 	else if (m_external_reads && (read_clocks > 4))
@@ -628,9 +633,9 @@ u8 xavix_soc_device::cpu_bus_access(u32 address, u8 read_clocks, u8 data)
 		}
 		u8 const wait = m_external_phase >> 16;
 		m_external_phase &= 0xffff;
-		return wait;
+		return std::max(wait, dma_wait);
 	}
-	return 0;
+	return dma_wait;
 }
 
 u8 xavix_soc_device::internal_arbiter_select_r(offs_t offset)
