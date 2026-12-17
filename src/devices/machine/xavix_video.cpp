@@ -124,9 +124,21 @@ void xavix_video_device::map(address_map &map)
 	map(0x6fea, 0x6fea).rw(FUNC(xavix_video_device::arena_ctrl_r), FUNC(xavix_video_device::arena_ctrl_w));
 
 	// Video noise and colour effects
-	map(0x6fec, 0x6fee).lr8(NAME([this] (offs_t offset) -> u8 { return m_video_noise_feedback[offset]; })).w(FUNC(xavix_video_device::video_noise_feedback_w));
-	map(0x6ff0, 0x6ff2).lr8(NAME([this] (offs_t offset) -> u8 { return m_color_effect[offset]; })).w(FUNC(xavix_video_device::color_effect_w));
-	map(0x6ff4, 0x6ff6).r(FUNC(xavix_video_device::video_noise_state_r));
+	map(0x6fec, 0x6fee).w(FUNC(xavix_video_device::video_noise_feedback_w));
+	map(0x6ff0, 0x6ff2).w(FUNC(xavix_video_device::color_effect_w));
+	if (type() == XAVIX_VIDEO)
+	{
+		// Original XaviX repeats the colour registers at $6ff4-$6ff6 on reads.
+		// TODO: Check feedback readback after writing $6fec-$6fee.
+		map(0x6fec, 0x6fee).lr8(NAME([] () -> u8 { return 0; }));
+		map(0x6ff0, 0x6ff2).mirror(0x0004).lr8(NAME([this] (offs_t offset) -> u8 { return (offset == 1) ? (m_color_effect[1] & 0x1f) : m_color_effect[offset]; }));
+	}
+	else
+	{
+		map(0x6fec, 0x6fee).lr8(NAME([this] (offs_t offset) -> u8 { return m_video_noise_feedback[offset]; }));
+		map(0x6ff0, 0x6ff2).lr8(NAME([this] (offs_t offset) -> u8 { return m_color_effect[offset]; }));
+		map(0x6ff4, 0x6ff6).r(FUNC(xavix_video_device::video_noise_state_r));
+	}
 
 	// Video control and interrupt status
 	map(0x6ff8, 0x6ff8).rw(FUNC(xavix_video_device::video_ctrl_r), FUNC(xavix_video_device::video_ctrl_w)); // always seems to be a read/store or read/modify/store
