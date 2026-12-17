@@ -260,6 +260,7 @@ protected:
 	u8 m_text_array[3];
 	u8 m_sprite_read_latch;
 	u8 m_graphics_palette_read_latch;
+	u16 const m_sprite_dma_source_mask;
 	u8 m_sprite_dma_src[2];
 	u8 m_sprite_dma_dst;
 	u8 m_sprite_dma_len;

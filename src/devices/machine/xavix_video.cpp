@@ -58,6 +58,7 @@ xavix_video_device::xavix_video_device(const machine_config &mconfig, device_typ
 	, m_raster_irq_x(*this, "raster_irq_x")
 	, m_raster_irq_y(*this, "raster_irq_y")
 	, m_segment_regs(*this, "segment_regs")
+	, m_sprite_dma_source_mask(type == XAVIX_VIDEO ? 0x3fff : 0x7fff) // TODO: Confirm the source width on XaviX2000.
 	, m_video_standard(video_standard::NTSC)
 	, m_video_hres_scale(video_hres_scale)
 	, m_gfx_region(*this, finder_base::DUMMY_TAG)
@@ -113,7 +114,7 @@ void xavix_video_device::map(address_map &map)
 
 	// Sprite DMA
 	map(0x6fe0, 0x6fe0).lr8(NAME([this] () -> u8 { return m_sprite_dma_ctrl; })).w(FUNC(xavix_video_device::sprite_dma_ctrl_w));
-	map(0x6fe1, 0x6fe2).lrw8(NAME([this] (offs_t offset) -> u8 { return m_sprite_dma_src[offset]; }), NAME([this] (offs_t offset, u8 data) { m_sprite_dma_src[offset] = data & (offset ? 0x7f : 0xff); }));
+	map(0x6fe1, 0x6fe2).lrw8(NAME([this] (offs_t offset) -> u8 { return m_sprite_dma_src[offset]; }), NAME([this] (offs_t offset, u8 data) { m_sprite_dma_src[offset] = data & (m_sprite_dma_source_mask >> (8 * offset)); }));
 	map(0x6fe5, 0x6fe5).lrw8(NAME([this] () -> u8 { return m_sprite_dma_dst; }), NAME([this] (u8 data) { m_sprite_dma_dst = data & (SPRITE_RAM_PLANES - 1); }));
 	// Reads expose the active byte count; writes supply the next reload value.
 	map(0x6fe6, 0x6fe6).lrw8(NAME([this] () -> u8 { return m_sprite_dma_count; }), NAME([this] (u8 data) { m_sprite_dma_len = data; }));
@@ -682,7 +683,7 @@ TIMER_CALLBACK_MEMBER(xavix_video_device::sprite_dma_tick)
 	u16 const src = get_u16le(m_sprite_dma_src);
 	u16 const dst = m_sprite_dma_dst * SPRITE_COUNT + m_sprite_dma_row;
 	spriteram_w(dst, m_sprite_dma_source_cb(src));
-	put_u16le(m_sprite_dma_src, (src + 1) & 0x7fff);
+	put_u16le(m_sprite_dma_src, (src + 1) & m_sprite_dma_source_mask);
 	++m_sprite_dma_row;
 	if (!--m_sprite_dma_count)
 	{
