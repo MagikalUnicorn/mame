@@ -587,11 +587,16 @@ u8 xavix_soc_device::cpu_bus_access(u32 address, u8 read_clocks, u8 data)
 	// dummy read during an indexed page crossing.
 	m_cpu_data = data;
 
-	// With bit 1 set, sprite DMA averages one byte per four-clock internal access
-	// and three per eight-clock ROM read. Model one CPU slot per access.
-	// TODO: Verify the first grant and contention at other ROM read lengths.
 	if (BIT(m_internal_arbiter_ctrl, 1) && m_video->sprite_dma_active())
-		m_video->defer_sprite_dma();
+	{
+		// A single CPU access claims one two-clock slot. During consecutive
+		// ROM reads, sprite DMA averages one byte per three master clocks.
+		// Reserve one clock per CPU tick, carrying the fractional read phase.
+		// TODO: Verify the first grant and the two shortest ROM settings.
+		u32 const reservation = m_last_external_read
+				? (read_clocks + m_maincpu->bus_phase()) / xavix_device::CLOCK_DIVIDER : 0;
+		m_video->defer_sprite_dma(reservation);
+	}
 
 	bool const external = external_access(address);
 	u8 dma_wait = 0;

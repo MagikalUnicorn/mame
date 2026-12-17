@@ -49,7 +49,7 @@ public:
 	u8 read_low_bus_bypass(u32 address);
 	fetch_demand scanline_fetches() const;
 	int sprite_dma_active() const { return (m_sprite_dma_ctrl & SPRITE_DMA_RUN) != 0; }
-	void defer_sprite_dma() { m_sprite_dma_timer->set_param(1); }
+	void defer_sprite_dma(u32 clocks) { m_sprite_dma_timer->set_param(std::max(SPRITE_DMA_BYTE_CLOCKS, clocks)); }
 	virtual void vblank();
 
 protected:

@@ -664,10 +664,10 @@ void xavix_video_device::sprite_dma_ctrl_w(u8 data)
 
 TIMER_CALLBACK_MEMBER(xavix_video_device::sprite_dma_tick)
 {
-	// A CPU access claims one slot. The timer keeps that reservation across save/load.
+	// The timer carries the CPU reservation in master clocks across save/load.
 	if (param)
 	{
-		m_sprite_dma_timer->adjust(clocks_to_attotime(SPRITE_DMA_BYTE_CLOCKS));
+		m_sprite_dma_timer->adjust(clocks_to_attotime(param));
 		return;
 	}
 
