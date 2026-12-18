@@ -260,7 +260,8 @@ protected:
 	virtual u32 extended_graphics_segment_base(u32 segment) const;
 	u32 graphics_address(graphics_source source, u8 mode, u32 entry, u32 tile_bytes) const;
 	virtual void spriteram_w(offs_t offset, u8 data);
-	int sprite_centre_y(int i) const;
+	// Y is stored in one's-complement form.
+	int sprite_centre_y(int i) const { return s8(m_spriteram[SPRITE_Y + i] ^ 0xff) + 129; }
 	sprite_data decode_sprite(int i) const;
 	void decode_graphics(memory_region *extra_region = nullptr) ATTR_COLD;
 	virtual void mix_bitmap_layer(screen_device &screen, const rectangle &cliprect) { }
@@ -419,7 +420,7 @@ public:
 	template <typename... T> void set_graphics_read_callback(T &&... args) { m_graphics_read_cb.set(std::forward<T>(args)...); }
 	template <typename... T> void set_bitmap_read_callback(T &&... args) { m_bitmap_read_cb.set(std::forward<T>(args)...); }
 	template <typename... T> void set_fetch_request_callback(T &&... args) { m_fetch_request_cb.set(std::forward<T>(args)...); }
-	void fetch_complete(fetch_type type, u8 bytes);
+	void fetch_complete(fetch_type type, u8 bytes, u64 now);
 
 	virtual void map(address_map &map) override ATTR_COLD;
 	virtual u32 screen_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect) override;
@@ -550,8 +551,14 @@ private:
 	void advance_bitmap_row(bool reference, u16 &position, bitmap_row &row) const;
 
 	TIMER_CALLBACK_MEMBER(fetch_tick);
-	void update_fetches();
+	u64 fetch_clock() const;
+	u8 map_widths() const { return (m_tilemap1_regs[TILEMAP_FORMAT] & 0x10) | (m_tilemap2_regs[TILEMAP_FORMAT] & 0x10) << 1; }
+	void update_fetches(u64 now);
+	void decode_bytes(u64 now);
+	bool sprite_on_row(u8 index) const { return u32(m_scan_row + 9 - sprite_centre_y(index)) < 17; }
 	void schedule_fetches();
+	void set_fetch_time(u64 when);
+	void refill_bitmap(u64 now, u32 &delay);
 	void advance_bitmap_pixels(u64 now);
 	void fetch_bitmap(u64 now, video_counters const &beam, u32 &delay);
 	void scan_sprites(u64 now, video_counters const &beam, u32 &delay);
@@ -582,7 +589,13 @@ private:
 	required_shared_ptr<u8> m_bitmap_params;
 
 	emu_timer *m_fetch_timer;
+	u64 m_fetch_next;
+	u16 m_fetch_phase;
+	u16 m_fetch_y;
+	u8 m_fetch_widths;
 	std::array<map_fetch, 2> m_map_fetch;
+	std::array<u64, SPRITE_COUNT / 64> m_scan_mask;
+	u16 m_scan_row;
 	u64 m_scan_time;
 	u8 m_scan_index;
 	u32 m_scan_address;

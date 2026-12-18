@@ -34,7 +34,7 @@ public:
 	void set_plotter(required_device<superxavix_plotter_device> const &plotter) ATTR_COLD;
 	void schedule_bus();
 	auto memory_control_callback() { return m_memory_control_cb.bind(); }
-	u32 cpu_grant(bool instruction, bool write, u32 clocks, u32 first);
+	s32 cpu_grant(bool instruction, bool write, u32 clocks, u32 first);
 	u32 cpu_burst_clocks(u32 sequential, u32 first, u32 &data_clocks);
 	void sound_request(bool envelope, bool external, u32 address);
 	void video_request(superxavix_video_device::fetch_type type, bool external, u32 address, u8 bytes);
@@ -86,6 +86,7 @@ private:
 	TIMER_CALLBACK_MEMBER(bus_scanline);
 	TIMER_CALLBACK_MEMBER(super_bus_tick);
 	u64 current_clock() const;
+	u16 pending_requests(u16 pending, u64 cycle) const;
 	u16 internal_requests(u64 cycle) const;
 
 	struct external_transfer
@@ -104,8 +105,9 @@ private:
 	u8 steal_cycle(u64 cycle);
 	void complete_transfer(external_transfer &transfer, u64 cycle);
 	void service_external(u64 cycle);
+	void arm_bus(u64 now);
 	void request(u16 client, bool external, u32 address, u8 bytes);
-	void complete_request(u16 client, u8 count);
+	void complete_request(u16 client, u8 count, u64 cycle);
 	void advance_internal_slot() { m_internal_arbiter_slot = (m_internal_arbiter_slot + 1) & 0x0f; }
 	bool dma_pending() const;
 	u8 arbitrate_dma(u8 read_clocks, u8 phase, bool cpu_first);
@@ -137,6 +139,10 @@ private:
 	u8 m_external_arbiter_ctrl;
 
 	emu_timer *m_grant_timer;
+	bool m_dispatching;
+	u64 m_next_grant;
+	u64 m_request_clock;
+	u16 m_new_requests;
 	u64 m_internal_cpu;
 	u64 m_internal_last;
 	u64 m_external_cpu;

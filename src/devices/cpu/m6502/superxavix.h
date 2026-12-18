@@ -119,7 +119,7 @@ private:
 	static u32 page_cycles(u8 control) { u32 const cycles = BIT(control, 6, 2); return cycles ? cycles : 4; }
 
 	devcb_read8 m_memory_control_cb;
-	device_delegate<u32 (bool instruction, bool write, u32 clocks, u32 first)> m_bus_grant_cb;
+	device_delegate<s32 (bool instruction, bool write, u32 clocks, u32 first)> m_bus_grant_cb;
 	device_delegate<u32 (u32 sequential, u32 first, u32 &data_clocks)> m_burst_clocks_cb;
 	u32 m_instruction_tag;
 	u8 m_instruction_cache[4];

@@ -185,6 +185,7 @@ void xavix_sound_device::device_reset()
 
 void xavix_sound_device::device_post_load()
 {
+	m_output_stage.update_latch_clocks();
 	update_descriptor_tap();
 }
 
@@ -195,7 +196,9 @@ void xavix_sound_device::device_post_load()
 u64 xavix_sound_device::current_clock() const
 {
 	// Round bus edges to the same master clock as the arbiter.
-	return m_bus_timer ? (attotime_to_clocks(machine().time() * 2) + 1) / 2 : attotime_to_clocks(machine().time());
+	if (m_bus_timer)
+		return attotime_to_clocks(machine().time() + attotime(0, clocks_to_attotime(1).attoseconds() / 2));
+	return attotime_to_clocks(machine().time());
 }
 
 void xavix_sound_device::synchronize()
@@ -263,6 +266,8 @@ void xavix_sound_device::voice_register_w(offs_t offset, u8 data)
 
 	if (index == TEMPO_COUNTER && voice < std::size(m_tempo_timer))
 		reschedule_tempo_timers(1U << voice);
+	else if (m_bus_timer && (index == WAVE_CONTROL || index == PITCH_COUNTER) && m_voice[voice].needs_wave_read())
+		check_wave_read(voice);
 }
 
 u8 xavix_sound_device::voice_command_r(offs_t offset)
@@ -304,7 +309,7 @@ void xavix_sound_device::voice_command_w(offs_t offset, u8 data)
 	}
 
 	if (m_bus_timer)
-		schedule_request();
+		schedule_request(current_clock());
 	LOGMASKED(LOG_VOICE, "%s: [voice] command offset=%02x data=%02x\n", machine().describe_context(), offset, data);
 }
 
@@ -393,7 +398,7 @@ void xavix_sound_device::rate_divider_w(u8 data)
 	synchronize();
 	m_rate_divider = data;
 	if (m_bus_timer)
-		schedule_request();
+		schedule_request(current_clock());
 	reschedule_tempo_timers();
 	LOGMASKED(LOG_TEMPO, "%s: [rate] divider=%02x\n", machine().describe_context(), data);
 }
@@ -435,8 +440,9 @@ void xavix_sound_device::dac_control_w(u8 data)
 {
 	synchronize();
 	m_output_stage.dac_control = data;
+	m_output_stage.update_latch_clocks();
 	if (m_bus_timer)
-		schedule_request();
+		schedule_request(current_clock());
 	reschedule_tempo_timers();
 }
 
@@ -444,7 +450,7 @@ void xavix_sound_device::dac_control_w(u8 data)
 //  Super XaviX sound bus
 //-------------------------------------------------
 
-void xavix_sound_device::advance_bus()
+u64 xavix_sound_device::advance_bus()
 {
 	// A late grant can cross the frame edge before the next timer tick.
 	// Flush the old output before the final slot replaces it.
@@ -452,16 +458,44 @@ void xavix_sound_device::advance_bus()
 	if (now >= m_next_phase + (VOICE_COUNT - 1 - m_frame_phase) * (m_rate_divider + 1))
 		m_stream->update();
 	advance_to(now);
+	return now;
+}
+
+bool xavix_sound_device::voice_state::needs_wave_read() const
+{
+	if (!output_ready || !active)
+		return false;
+
+	// A pending control reload can change mode and pitch before this
+	// voice's turn. Otherwise only direct waves and pitch borrows fetch.
+	wave_mode const mode = wave_mode(wave_control & 3);
+	return parameters_pending || mode == WAVE_DIRECT
+			|| (mode != WAVE_NOISE && (pitch_counter & 0xfffc) < (wave_control & 0xfffc));
+}
+
+void xavix_sound_device::check_wave_read(u32 voice)
+{
+	// A register write can introduce a read in a previously skipped slot.
+	// Leave any earlier wakeup alone. It will recheck following slots.
+	auto const &order = m_output_stage.parallel() ? PARALLEL_VOICE_ORDER : MULTIPLEX_VOICE_ORDER;
+	auto const first = std::begin(order) + m_frame_phase;
+	auto const target = std::find(first, std::end(order), voice);
+	if (target == std::end(order) || (target == first ? m_slot_divider : m_rate_divider) < 9)
+		return;
+
+	u64 const edge = m_next_phase + (target - first) * (m_rate_divider + 1);
+	attotime const time = clocks_to_attotime(edge - 9);
+	if (time > machine().time() && time < m_bus_timer->expire())
+		m_bus_timer->adjust(time - machine().time(), 9);
 }
 
 // The sequencer counts down each slot. Super XaviX requests
 // a preset/update byte at 13, wave data at 9 and envelope data at 1.
 // Wake for these requests even when the host isn't producing audio.
-void xavix_sound_device::schedule_request()
+void xavix_sound_device::schedule_request(u64 now)
 {
 	auto const &order = m_output_stage.parallel() ? PARALLEL_VOICE_ORDER : MULTIPLEX_VOICE_ORDER;
 	auto const &control = m_voice[order[m_control_slot]];
-	u64 const now = current_clock();
 	u64 edge = m_next_phase;
 	for (u32 phase = m_frame_phase; phase < VOICE_COUNT; ++phase, edge += m_rate_divider + 1)
 	{
@@ -472,11 +506,22 @@ void xavix_sound_device::schedule_request()
 		if (remaining > 13 && control.parameters_pending && phase != 7 && phase != 15
 				&& (!control.output_ready || phase < 2 || phase == 4 || phase == 5 || phase == 8 || phase == 9))
 			count = 13;
-		else if (remaining > 9 && wave.output_ready && wave.active)
+		else if (remaining > 9 && wave.needs_wave_read())
 			count = 9;
-		else if (remaining > 1 && control.active && (phase == UPDATE_LEFT_ENVELOPE_PHASE || phase == UPDATE_RIGHT_ENVELOPE_PHASE
-				|| phase == WRITE_LEFT_ENVELOPE_ADDRESS_PHASE || phase == FINISH_ENVELOPE_PHASE))
+		else if (remaining > 1 && control.active && phase >= UPDATE_LEFT_ENVELOPE_PHASE)
+		{
+			// The mode and borrow are fixed for this scan after phase 7.
+			bool const latched = m_frame_phase > BEGIN_ENVELOPE_PHASE;
+			if (phase == UPDATE_LEFT_ENVELOPE_PHASE || phase == UPDATE_RIGHT_ENVELOPE_PHASE)
+			{
+				if (latched && m_envelope.mode != ENVELOPE_DIRECT && (!m_envelope.carry || m_envelope.mode == ENVELOPE_DECAY))
+					continue;
+			}
+			else if ((phase != WRITE_LEFT_ENVELOPE_ADDRESS_PHASE && phase != FINISH_ENVELOPE_PHASE)
+					|| (latched && m_envelope.mode != ENVELOPE_LOOPING))
+				continue;
 			count = 1;
+		}
 		else
 			continue;
 
@@ -493,7 +538,7 @@ void xavix_sound_device::schedule_request()
 
 TIMER_CALLBACK_MEMBER(xavix_sound_device::request_tick)
 {
-	advance_bus();
+	u64 const now = advance_bus();
 	auto const &order = m_output_stage.parallel() ? PARALLEL_VOICE_ORDER : MULTIPLEX_VOICE_ORDER;
 	u32 const index = order[param == 9 ? m_frame_phase : m_control_slot];
 	voice_state const &voice = m_voice[index];
@@ -535,7 +580,7 @@ TIMER_CALLBACK_MEMBER(xavix_sound_device::request_tick)
 			request_sample(right ? ENVELOPE_READ_HIGH : ENVELOPE_READ_LOW, (u32(voice.envelope_state & 0xff) << 16) | address);
 		}
 	}
-	schedule_request();
+	schedule_request(now);
 }
 
 void xavix_sound_device::request_sample(request_type type, u32 address, u8 data)
@@ -562,7 +607,7 @@ void xavix_sound_device::request_sample(request_type type, u32 address, u8 data)
 
 void xavix_sound_device::grant(bool envelope)
 {
-	advance_bus();
+	u64 const now = advance_bus();
 	if (envelope)
 	{
 		m_envelope_pending = false;
@@ -579,7 +624,7 @@ void xavix_sound_device::grant(bool envelope)
 		m_wave_latch = m_sample_read_cb(m_wave_address);
 		// The mixer advances in whole slots. A late read can still
 		// reach the previous voice until count 7 of the following slot.
-		if (m_wave_target < VOICE_COUNT && current_clock() + 7 < m_next_phase)
+		if (m_wave_target < VOICE_COUNT && now + 7 < m_next_phase)
 			m_voice[m_wave_target].wave_data = (u16(m_wave_latch) << 8) | u8(m_voice[m_wave_target].wave_data);
 		m_wave_target = VOICE_COUNT;
 	}
@@ -654,12 +699,6 @@ void xavix_sound_device::advance_tempo(u32 voice_index)
 
 void xavix_sound_device::render_slots(u64 next_frame, u32 first, u32 end)
 {
-	const u8 dac_control = m_output_stage.dac_control;
-	const int sample_clock = 3 - BIT(dac_control, 0, 2);
-	std::array<int, 6> events{ 13, 9, 3 + int(BIT(dac_control, 2, 3)), 3, sample_clock, sample_clock + int(BIT(dac_control, 5, 2)) };
-	std::ranges::sort(events, std::greater<int>());
-	const std::span<const int> event_clocks(events.begin(), std::unique(events.begin(), events.end()));
-
 	const auto &order = m_output_stage.parallel() ? PARALLEL_VOICE_ORDER : MULTIPLEX_VOICE_ORDER;
 	const u32 control_voice = order[m_control_slot & (VOICE_COUNT - 1)];
 
@@ -685,7 +724,7 @@ void xavix_sound_device::render_slots(u64 next_frame, u32 first, u32 end)
 			m_wave_target = VOICE_COUNT;
 		const voice_output output = advance_wave(voice);
 		u8 const divider = m_bus_timer ? m_slot_divider : m_rate_divider;
-		m_output_stage.mix_slot(voice, output, divider, event_clocks, held, total);
+		m_output_stage.mix_slot(voice, output, divider, held, total);
 		m_frame_clocks += divider + 1;
 		m_slot_divider = m_rate_divider;
 		m_sample_bus_clock = edge - 1;
@@ -976,9 +1015,18 @@ void xavix_sound_device::output_stage::reset_controls()
 	master_volume = 0;
 	mixer_control = 0x02;
 	dac_control = 0;
+	update_latch_clocks();
 }
 
-void xavix_sound_device::output_stage::mix_slot(u32 voice, const voice_output &output, u8 rate_divider, std::span<const int> events, stereo_output &held, stereo_output &total)
+void xavix_sound_device::output_stage::update_latch_clocks()
+{
+	const int sample_clock = 3 - BIT(dac_control, 0, 2);
+	latch_clocks = { 13, 9, 3 + int(BIT(dac_control, 2, 3)), 3, sample_clock, sample_clock + int(BIT(dac_control, 5, 2)) };
+	std::ranges::sort(latch_clocks, std::greater<int>());
+	latch_count = std::unique(latch_clocks.begin(), latch_clocks.end()) - latch_clocks.begin();
+}
+
+void xavix_sound_device::output_stage::mix_slot(u32 voice, const voice_output &output, u8 rate_divider, stereo_output &held, stereo_output &total)
 {
 	if (voice >= voice_limit())
 	{
@@ -997,9 +1045,30 @@ void xavix_sound_device::output_stage::mix_slot(u32 voice, const voice_output &o
 	if (!parallel())
 		lanes = lanes.subspan(voice & (OUTPUT_LANE_COUNT - 1), 1);
 
+	// A complete inactive slot silences its lanes at the first output
+	// latch. Subsequent zero writes cannot change the held level.
+	if (!output.active && rate_divider >= 13)
+	{
+		const int first = std::max(gain_clock, blank_clock);
+		total.left += held.left * (rate_divider - first);
+		total.right += held.right * (rate_divider - first);
+		sample_latch = gain_latch = 0;
+		bool changed = false;
+		for (output_lane &target : lanes)
+		{
+			changed |= target.sample && target.gain;
+			target = {};
+		}
+		if (changed)
+			held = held_output();
+		total.left += held.left * (first + 1);
+		total.right += held.right * (first + 1);
+		return;
+	}
+
 	// Slot clocks count down to zero; held levels are constant between latch events.
 	int cursor = rate_divider;
-	for (const int clock : events)
+	for (const int clock : std::span(latch_clocks).first(latch_count))
 	{
 		if (clock > rate_divider)
 			continue;
@@ -1050,6 +1119,9 @@ void xavix_sound_device::output_stage::mix_slot(u32 voice, const voice_output &o
 xavix_sound_device::stereo_output xavix_sound_device::output_stage::held_output() const
 {
 	stereo_output result;
+	if (!master_volume)
+		return result;
+
 	for (const output_lane &held : lane)
 	{
 		const s64 scaled = (s64(held.sample) * held.gain * master_volume) / 255;

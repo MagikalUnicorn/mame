@@ -226,13 +226,16 @@ u32 superxavix_device::wait_for_grant(u32 clocks)
 {
 	for (;;)
 	{
-		u32 const granted = m_bus_grant_cb(m_access_kind == access_kind::INSTRUCTION, m_access_kind == access_kind::WRITE, clocks, access_cycles(m_bus_control));
-		if (granted)
+		// A negative result gives the earliest retry while another
+		// client owns the bus. Earlier timer events still end the slice.
+		s32 const granted = m_bus_grant_cb(m_access_kind == access_kind::INSTRUCTION,
+				m_access_kind == access_kind::WRITE, clocks, access_cycles(m_bus_control));
+		if (granted > 0)
 			return granted;
 		// An outstanding external burst can progress while an internal request waits.
 		if (m_bus_kind != access_kind::NONE && !advance_external_bus(total_cycles()))
 			return 0;
-		if (wait_for_cycle(total_cycles() + 1))
+		if (wait_for_cycle(total_cycles() + (granted ? -granted : 1)))
 			return 0;
 	}
 }

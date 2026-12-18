@@ -147,6 +147,7 @@ private:
 		bool parameters_pending = false;
 
 		void advance_command();
+		bool needs_wave_read() const;
 	};
 
 	struct voice_output
@@ -202,13 +203,17 @@ private:
 		u8 dac_control = 0;
 
 		void reset_controls();
-		void mix_slot(u32 voice, const voice_output &output, u8 rate_divider, std::span<const int> events, stereo_output &held, stereo_output &total);
+		void update_latch_clocks();
+		void mix_slot(u32 voice, const voice_output &output, u8 rate_divider, stereo_output &held, stereo_output &total);
 		stereo_output held_output() const;
 		u32 voice_limit() const { return BIT(mixer_control, 5) ? 4 : BIT(mixer_control, 4) ? 8 : VOICE_COUNT; }
 		bool parallel() const { return BIT(dac_control, 7); }
 		s32 amplifier_gain() const;
 
 	private:
+		std::array<int, 6> latch_clocks;
+		u8 latch_count;
+
 		// This calibration maps the centred analogue voltage to doubled PCM units,
 		// allowing interval clipping without changing the final rounding step.
 		static constexpr s64 CLIP_MIN_X2 = -((1'650'000LL - 400'000) * 3'000 / (255 * 255));
@@ -245,8 +250,9 @@ private:
 	void descriptor_byte_w(u32 voice, u32 field, u8 data) { m_descriptors.write_byte(descriptor_address(voice, field), data); }
 
 	u64 current_clock() const;
-	void advance_bus();
-	void schedule_request();
+	u64 advance_bus();
+	void schedule_request(u64 now);
+	void check_wave_read(u32 voice);
 	TIMER_CALLBACK_MEMBER(request_tick);
 	void request_sample(request_type type, u32 address, u8 data = 0);
 	void advance_to(u64 now);

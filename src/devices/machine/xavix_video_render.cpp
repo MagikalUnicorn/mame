@@ -652,12 +652,6 @@ std::pair<int, int> superxavix_video_device::render_offset() const
 //  Sprites and Tile Rows
 //-------------------------------------------------
 
-int xavix_video_device::sprite_centre_y(int i) const
-{
-	// Y is stored in one's-complement form.
-	return s8(m_spriteram[SPRITE_Y + i] ^ 0xff) + 129;
-}
-
 auto xavix_video_device::decode_sprite(int i) const -> sprite_data
 {
 	/* attribute 0 bits

@@ -295,12 +295,18 @@ void superxavix_video_device::device_start()
 	m_video_field_timer = timer_alloc(FUNC(superxavix_video_device::video_field_start), this);
 	m_picture_nmi_timer = timer_alloc(FUNC(superxavix_video_device::picture_nmi), this);
 
+	save_item(NAME(m_fetch_next));
+	save_item(NAME(m_fetch_phase));
+	save_item(NAME(m_fetch_y));
+	save_item(NAME(m_fetch_widths));
 	save_item(STRUCT_MEMBER(m_map_fetch, entry));
 	save_item(STRUCT_MEMBER(m_map_fetch, address));
 	save_item(STRUCT_MEMBER(m_map_fetch, grid));
 	save_item(STRUCT_MEMBER(m_map_fetch, plane));
 	save_item(STRUCT_MEMBER(m_map_fetch, pending));
 	save_item(STRUCT_MEMBER(m_map_fetch, valid));
+	save_item(NAME(m_scan_mask));
+	save_item(NAME(m_scan_row));
 	save_item(NAME(m_scan_time));
 	save_item(NAME(m_scan_index));
 	save_item(NAME(m_scan_address));
@@ -422,7 +428,10 @@ void superxavix_video_device::device_reset()
 	std::fill(&m_bitmap_params[BITMAP_ADDRESS_LEFT], &m_bitmap_params[BITMAP_CTRL] + 1, 0x00);
 	m_bitmap_params[BITMAP_RESOLUTION] = 0xf0;
 	xavix_video_device::device_reset();
+	m_fetch_next = m_fetch_phase = m_fetch_y = m_fetch_widths = 0;
 	m_map_fetch = {};
+	m_scan_mask.fill(0);
+	m_scan_row = 0xffff;
 	m_scan_time = m_video_counter_ticks + 1;
 	m_scan_index = 0;
 	m_scan_address = m_scan_x = m_scan_y = 0;
@@ -642,19 +651,27 @@ void superxavix_video_device::spriteram_w(offs_t offset, u8 data)
 {
 	xavix_video_device::spriteram_w(offset, data);
 
-	// Revisit a descriptor skipped by lookahead if the CPU or DMA changes
-	// it before its scan clock. A descriptor already selected stays latched.
-	u8 const distance = m_scan_index - offset;
-	if (distance && !m_scan_bytes && !m_fetch_request_cb.isnull())
+	u8 const index = u8(offset);
+	if ((offset & ~0xff) == SPRITE_Y)
 	{
-		u64 const now = (attotime_to_clocks(machine().time() * 2) + 1) / 2;
-		if (m_scan_time > now + distance)
+		u64 const bit = u64(1) << (index & 63);
+		u64 &mask = m_scan_mask[index >> 6];
+		mask = (mask & ~bit) | (sprite_on_row(index) ? bit : 0);
+	}
+
+	// Revisit the first future occurrence of this descriptor, even if the
+	// projected scan wrapped. A descriptor already selected stays latched.
+	if (!m_scan_bytes && !m_fetch_request_cb.isnull())
+	{
+		u64 const first = fetch_clock() + 1;
+		u8 const start = m_scan_index - (m_scan_time - first);
+		u64 const when = first + u8(index - start);
+		if (when < m_scan_time)
 		{
-			m_scan_index = u8(offset);
-			m_scan_time -= distance;
-			attotime const delay = clocks_to_attotime(m_scan_time) - machine().time();
-			if (!m_fetch_timer->enabled() || m_fetch_timer->remaining() > delay)
-				m_fetch_timer->adjust(delay);
+			m_scan_index = index;
+			m_scan_time = when;
+			if (when < m_fetch_next)
+				set_fetch_time(when);
 		}
 	}
 }
@@ -683,7 +700,7 @@ void superxavix_video_device::bitmap_params_w(offs_t offset, u8 data)
 	{
 		screen().update_partial(scanline);
 		if (!m_fetch_request_cb.isnull())
-			advance_bitmap_pixels((attotime_to_clocks(machine().time() * 2) + 1) / 2);
+			advance_bitmap_pixels(fetch_clock());
 		m_bitmap_params[offset] = data;
 		schedule_fetches();
 	}
