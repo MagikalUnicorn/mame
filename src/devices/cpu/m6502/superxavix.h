@@ -15,6 +15,7 @@ public:
 	superxavix_device(const machine_config &mconfig, const char *tag, device_t *owner, uint32_t clock);
 	auto memory_control_callback() { return m_memory_control_cb.bind(); }
 	template <typename... T> void set_bus_grant_callback(T &&... args) { m_bus_grant_cb.set(std::forward<T>(args)...); }
+	template <typename... T> void set_burst_clocks_callback(T &&... args) { m_burst_clocks_cb.set(std::forward<T>(args)...); }
 
 protected:
 	virtual void device_start() override ATTR_COLD;
@@ -106,7 +107,9 @@ private:
 	bool wait_for_cycle(u64 cycle);
 	bool advance_external_bus(u64 cycle);
 	bool start_external_access();
-	bool wait_for_grant(u32 clocks, u32 beats);
+	u32 wait_for_grant(u32 clocks);
+	u8 memory_control(u32 address);
+	u32 continue_burst(u32 next);
 	u32 transfer_bytes(u32 address) const { return BIT(m_bus_control, 0) ? 2 - BIT(address, 0) : 1; }
 	u32 burst_cycles(u32 address, u32 next) const;
 	void observe_address(u32 address);
@@ -116,7 +119,8 @@ private:
 	static u32 page_cycles(u8 control) { u32 const cycles = BIT(control, 6, 2); return cycles ? cycles : 4; }
 
 	devcb_read8 m_memory_control_cb;
-	device_delegate<bool (bool instruction, u32 clocks, u32 beats)> m_bus_grant_cb;
+	device_delegate<u32 (bool instruction, bool write, u32 clocks, u32 first)> m_bus_grant_cb;
+	device_delegate<u32 (u32 sequential, u32 first, u32 &data_clocks)> m_burst_clocks_cb;
 	u32 m_instruction_tag;
 	u8 m_instruction_cache[4];
 	u8 m_instruction_valid;
@@ -134,6 +138,7 @@ private:
 	u8 m_bus_write_data;
 	u8 m_bus_bytes[2];
 	u8 m_bus_lanes;
+	u8 m_data_lanes;
 	u32 m_access_address;
 	u64 m_access_start;
 	u64 m_access_cycle;

@@ -239,6 +239,8 @@ void superxavix_soc_device::device_add_mconfig(machine_config &config)
 	m_pio->legacy_output_callback().set(m_io, FUNC(xavix_io_device::external_output_w));
 	cpu.memory_control_callback().set(FUNC(superxavix_soc_device::cpu_memory_control_r));
 	cpu.set_bus_grant_callback(m_bus, FUNC(xavix_bus_device::cpu_grant));
+	cpu.set_burst_clocks_callback(m_bus, FUNC(xavix_bus_device::cpu_burst_clocks));
+	m_sound->set_bus_request_callback(m_bus, FUNC(xavix_bus_device::sound_request));
 	m_bus->memory_control_callback().set(FUNC(superxavix_soc_device::cpu_memory_control_r));
 	m_video->set_sprite_request_callback(m_bus, FUNC(xavix_bus_device::sprite_request));
 	m_dma->set_bus_request_callback(m_bus, FUNC(xavix_bus_device::dma_request));

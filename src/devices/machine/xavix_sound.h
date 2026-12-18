@@ -15,6 +15,9 @@ class xavix_sound_device : public device_t, public device_sound_interface, publi
 public:
 	xavix_sound_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock);
 
+	template <typename... T> void set_bus_request_callback(T &&... args) { m_bus_request_cb.set(std::forward<T>(args)...); }
+	void grant(bool envelope);
+
 	auto sample_read_callback() { return m_sample_read_cb.bind(); }
 	auto irq_callback() { return m_irq_cb.bind(); }
 
@@ -163,8 +166,16 @@ private:
 	struct envelope_update
 	{
 		bool carry = false;
-		envelope_mode mode = ENVELOPE_DIRECT;
+		u8 mode = ENVELOPE_DIRECT;
 		std::array<u8, OUTPUT_CHANNEL_COUNT> volume{};
+	};
+
+	enum request_type : u8
+	{
+		WAVE_READ,
+		ENVELOPE_READ_LOW,
+		ENVELOPE_READ_HIGH,
+		ENVELOPE_WRITE
 	};
 
 	struct output_lane
@@ -228,13 +239,19 @@ private:
 	void update_irq();
 
 	u16 &voice_register(u32 voice, u32 index);
-	u8 descriptor_byte_r(u32 voice, u32 field) { return m_descriptors.read_byte((u16(m_work_page) << 8) | (voice << 4) | field); }
-	u16 descriptor_word_r(u32 voice, u32 field) { return u16(descriptor_byte_r(voice, field)) | (u16(descriptor_byte_r(voice, field + 1)) << 8); }
-	void descriptor_byte_w(u32 voice, u32 field, u8 data) { m_descriptors.write_byte((u16(m_work_page) << 8) | (voice << 4) | field, data); }
+	u16 descriptor_address(u32 voice, u32 field) const { return (u16(m_work_page) << 8) | (voice << 4) | field; }
+	u8 descriptor_byte_r(u32 voice, u32 field) { return m_descriptors.read_byte(descriptor_address(voice, field)); }
+	u16 descriptor_word_r(u32 voice, u32 field) { return m_bus_timer ? m_envelope_latch : u16(descriptor_byte_r(voice, field)) | (u16(descriptor_byte_r(voice, field + 1)) << 8); }
+	void descriptor_byte_w(u32 voice, u32 field, u8 data) { m_descriptors.write_byte(descriptor_address(voice, field), data); }
 
+	u64 current_clock() const;
+	void advance_bus();
+	void schedule_request();
+	TIMER_CALLBACK_MEMBER(request_tick);
+	void request_sample(request_type type, u32 address, u8 data = 0);
 	void advance_to(u64 now);
 	void advance_tempo(u32 voice_index);
-	void render_frame(u64 next_frame);
+	void render_slots(u64 next_frame, u32 first, u32 end);
 	voice_output advance_wave(u32 voice);
 	void run_control_phase(u32 voice, u32 phase, envelope_update &envelope);
 	void advance_envelope(u32 voice, output_channel channel, envelope_update &envelope, u16 decay_source);
@@ -245,6 +262,22 @@ private:
 
 	sound_stream *m_stream;
 	emu_timer *m_tempo_timer[TEMPO_TIMER_COUNT];
+
+	emu_timer *m_bus_timer;
+	u32 m_wave_address;
+	u32 m_envelope_address;
+	bool m_wave_pending;
+	bool m_envelope_pending;
+	bool m_envelope_write;
+	bool m_envelope_high;
+	u8 m_envelope_data;
+	u8 m_wave_latch;
+	u8 m_wave_target;
+	u8 m_slot_divider;
+	u16 m_frame_clocks;
+	u16 m_envelope_latch;
+	envelope_update m_envelope;
+	stereo_output m_frame_total;
 
 	voice_state m_voice[VOICE_COUNT];
 	u8 m_voice_read_latch;
@@ -263,6 +296,7 @@ private:
 	memory_access<14, 0, 0, ENDIANNESS_LITTLE>::cache m_descriptors;
 	required_address_space m_host_space;
 	memory_passthrough_handler m_descriptor_write_tap;
+	device_delegate<void (bool, bool, u32)> m_bus_request_cb;
 	devcb_read8 m_sample_read_cb;
 	devcb_write_line m_irq_cb;
 };

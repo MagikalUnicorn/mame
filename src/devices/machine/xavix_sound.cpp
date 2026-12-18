@@ -39,9 +39,11 @@ xavix_sound_device::xavix_sound_device(const machine_config &mconfig, const char
 	: device_t(mconfig, XAVIX_SOUND, tag, owner, clock)
 	, device_sound_interface(mconfig, *this)
 	, device_memory_interface(mconfig, *this)
+	, m_bus_timer(nullptr)
 	, m_work_page(0x02)
 	, m_descriptor_config("descriptors", ENDIANNESS_LITTLE, 8, 14)
 	, m_host_space(*this, finder_base::DUMMY_TAG, -1, 8)
+	, m_bus_request_cb(*this)
 	, m_sample_read_cb(*this, 0x80)
 	, m_irq_cb(*this)
 {
@@ -69,6 +71,27 @@ device_memory_interface::space_config_vector xavix_sound_device::memory_space_co
 void xavix_sound_device::device_start()
 {
 	space(AS_PROGRAM).cache(m_descriptors);
+	m_bus_request_cb.resolve();
+	if (!m_bus_request_cb.isnull())
+	{
+		m_bus_timer = timer_alloc(FUNC(xavix_sound_device::request_tick), this);
+		save_item(NAME(m_wave_address));
+		save_item(NAME(m_envelope_address));
+		save_item(NAME(m_wave_pending));
+		save_item(NAME(m_envelope_pending));
+		save_item(NAME(m_envelope_write));
+		save_item(NAME(m_envelope_high));
+		save_item(NAME(m_envelope_data));
+		save_item(NAME(m_wave_latch));
+		save_item(NAME(m_wave_target));
+		save_item(NAME(m_slot_divider));
+		save_item(NAME(m_frame_clocks));
+		save_item(NAME(m_envelope_latch));
+		save_item(NAME(m_envelope.carry));
+		save_item(NAME(m_envelope.mode));
+		save_item(NAME(m_frame_total.left));
+		save_item(NAME(m_frame_total.right));
+	}
 
 	// At reset each voice slot spans 16 master clocks. One complete scan
 	// produces one stream sample (about 167.8 kHz with the NTSC clock).
@@ -123,14 +146,31 @@ void xavix_sound_device::device_reset()
 		voice.parameters_pending = false;
 	}
 
+	if (m_bus_timer)
+		m_bus_timer->enable(false);
+	m_wave_address = 0;
+	m_envelope_address = 0;
+	m_wave_pending = false;
+	m_envelope_pending = false;
+	m_envelope_write = false;
+	m_envelope_high = false;
+	m_envelope_data = 0;
+	m_wave_latch = 0;
+	m_wave_target = VOICE_COUNT;
+	m_envelope_latch = 0;
+	m_envelope = {};
+	m_frame_total = {};
+
 	m_voice_read_latch = 0;
 	std::ranges::fill(m_tempo_rate, 0);
 	m_irq_status = 0;
 	m_work_page = 0x02; // rad_bb relies on this default without initializing the register
 	m_rate_divider = 0x0f;
+	m_slot_divider = m_rate_divider;
+	m_frame_clocks = 0;
 	m_control_slot = 0;
 	m_frame_phase = 0;
-	m_next_phase = attotime_to_clocks(machine().time()) + m_rate_divider + 1;
+	m_next_phase = current_clock() + m_rate_divider + 1;
 	std::ranges::fill(m_output, 0);
 	m_output_stage.reset_controls();
 	update_descriptor_tap();
@@ -152,10 +192,16 @@ void xavix_sound_device::device_post_load()
 //  Register Interface
 //-------------------------------------------------
 
+u64 xavix_sound_device::current_clock() const
+{
+	// Round bus edges to the same master clock as the arbiter.
+	return m_bus_timer ? (attotime_to_clocks(machine().time() * 2) + 1) / 2 : attotime_to_clocks(machine().time());
+}
+
 void xavix_sound_device::synchronize()
 {
 	m_stream->update();
-	advance_to(attotime_to_clocks(machine().time()));
+	advance_to(current_clock());
 }
 
 void xavix_sound_device::update_descriptor_tap()
@@ -257,6 +303,8 @@ void xavix_sound_device::voice_command_w(offs_t offset, u8 data)
 		}
 	}
 
+	if (m_bus_timer)
+		schedule_request();
 	LOGMASKED(LOG_VOICE, "%s: [voice] command offset=%02x data=%02x\n", machine().describe_context(), offset, data);
 }
 
@@ -344,6 +392,8 @@ void xavix_sound_device::rate_divider_w(u8 data)
 {
 	synchronize();
 	m_rate_divider = data;
+	if (m_bus_timer)
+		schedule_request();
 	reschedule_tempo_timers();
 	LOGMASKED(LOG_TEMPO, "%s: [rate] divider=%02x\n", machine().describe_context(), data);
 }
@@ -385,7 +435,154 @@ void xavix_sound_device::dac_control_w(u8 data)
 {
 	synchronize();
 	m_output_stage.dac_control = data;
+	if (m_bus_timer)
+		schedule_request();
 	reschedule_tempo_timers();
+}
+
+//-------------------------------------------------
+//  Super XaviX sound bus
+//-------------------------------------------------
+
+void xavix_sound_device::advance_bus()
+{
+	// A late grant can cross the frame edge before the next timer tick.
+	// Flush the old output before the final slot replaces it.
+	u64 const now = current_clock();
+	if (now >= m_next_phase + (VOICE_COUNT - 1 - m_frame_phase) * (m_rate_divider + 1))
+		m_stream->update();
+	advance_to(now);
+}
+
+// The sequencer counts down each slot. Super XaviX requests
+// a preset/update byte at 13, wave data at 9 and envelope data at 1.
+// Wake for these requests even when the host isn't producing audio.
+void xavix_sound_device::schedule_request()
+{
+	auto const &order = m_output_stage.parallel() ? PARALLEL_VOICE_ORDER : MULTIPLEX_VOICE_ORDER;
+	auto const &control = m_voice[order[m_control_slot]];
+	u64 const now = current_clock();
+	u64 edge = m_next_phase;
+	for (u32 phase = m_frame_phase; phase < VOICE_COUNT; ++phase, edge += m_rate_divider + 1)
+	{
+		auto const &wave = m_voice[order[phase]];
+		// A divider write only changes the next reload.
+		u64 const remaining = phase == m_frame_phase ? edge - std::min(edge, now) : m_rate_divider + 1;
+		int count;
+		if (remaining > 13 && control.parameters_pending && phase != 7 && phase != 15
+				&& (!control.output_ready || phase < 2 || phase == 4 || phase == 5 || phase == 8 || phase == 9))
+			count = 13;
+		else if (remaining > 9 && wave.output_ready && wave.active)
+			count = 9;
+		else if (remaining > 1 && control.active && (phase == UPDATE_LEFT_ENVELOPE_PHASE || phase == UPDATE_RIGHT_ENVELOPE_PHASE
+				|| phase == WRITE_LEFT_ENVELOPE_ADDRESS_PHASE || phase == FINISH_ENVELOPE_PHASE))
+			count = 1;
+		else
+			continue;
+
+		m_bus_timer->adjust(clocks_to_attotime(edge - count) - machine().time(), count);
+		return;
+	}
+
+	// A command can activate another voice at the end of this scan.
+	if (std::ranges::any_of(m_voice, [] (voice_state const &v) { return v.command == COMMAND_START_PENDING || v.active || v.parameters_pending; }))
+		m_bus_timer->adjust(clocks_to_attotime(edge - (m_rate_divider + 1)) - machine().time());
+	else
+		m_bus_timer->enable(false);
+}
+
+TIMER_CALLBACK_MEMBER(xavix_sound_device::request_tick)
+{
+	advance_bus();
+	auto const &order = m_output_stage.parallel() ? PARALLEL_VOICE_ORDER : MULTIPLEX_VOICE_ORDER;
+	u32 const index = order[param == 9 ? m_frame_phase : m_control_slot];
+	voice_state const &voice = m_voice[index];
+	if (param == 13 && voice.parameters_pending && (!voice.output_ready || voice.active))
+	{
+		request_sample(BIT(m_frame_phase, 0) ? ENVELOPE_READ_HIGH : ENVELOPE_READ_LOW, descriptor_address(index, m_frame_phase));
+	}
+	else if (param == 9 && voice.active && voice.output_ready)
+	{
+		wave_mode const mode = wave_mode(voice.wave_control & 3);
+		if (mode == WAVE_DIRECT)
+		{
+			request_sample(WAVE_READ, descriptor_address(index, DESCRIPTOR_WAVE_POSITION));
+		}
+		else if ((mode == WAVE_LOOPING_SAMPLE || mode == WAVE_ONE_SHOT_SAMPLE)
+				&& (voice.pitch_counter & 0xfffc) < (voice.wave_control & 0xfffc))
+		{
+			bool const end = (voice.wave_data >> 8) == SAMPLE_END;
+			if (!end || mode == WAVE_LOOPING_SAMPLE)
+				request_sample(WAVE_READ, (u32(voice.wave_data & 0xff) << 16) | (end ? voice.wave_loop : voice.wave_position));
+		}
+	}
+	else if (param == 1 && voice.active)
+	{
+		bool const right = m_frame_phase == UPDATE_RIGHT_ENVELOPE_PHASE || m_frame_phase == FINISH_ENVELOPE_PHASE;
+		u16 const address = voice.envelope_address[right ? OUTPUT_RIGHT : OUTPUT_LEFT];
+		u16 const descriptor = descriptor_address(index, right ? DESCRIPTOR_ENVELOPE_RIGHT : DESCRIPTOR_ENVELOPE_LEFT);
+		if (m_frame_phase == WRITE_LEFT_ENVELOPE_ADDRESS_PHASE || m_frame_phase == FINISH_ENVELOPE_PHASE)
+		{
+			if (m_envelope.mode == ENVELOPE_LOOPING)
+				request_sample(ENVELOPE_WRITE, descriptor, u8(address));
+		}
+		else if (m_envelope.mode == ENVELOPE_DIRECT)
+		{
+			request_sample(right ? ENVELOPE_READ_HIGH : ENVELOPE_READ_LOW, descriptor);
+		}
+		else if (m_envelope.carry && m_envelope.mode != ENVELOPE_DECAY)
+		{
+			request_sample(right ? ENVELOPE_READ_HIGH : ENVELOPE_READ_LOW, (u32(voice.envelope_state & 0xff) << 16) | address);
+		}
+	}
+	schedule_request();
+}
+
+void xavix_sound_device::request_sample(request_type type, u32 address, u8 data)
+{
+	// Each port holds one request until the arbiter returns its byte.
+	bool const envelope = type != WAVE_READ;
+	bool &pending = envelope ? m_envelope_pending : m_wave_pending;
+	if (pending)
+		return;
+
+	pending = true;
+	if (envelope)
+	{
+		m_envelope_address = address;
+		m_envelope_write = type == ENVELOPE_WRITE;
+		m_envelope_high = type == ENVELOPE_READ_HIGH;
+		m_envelope_data = data;
+	}
+	else
+		m_wave_address = address;
+
+	m_bus_request_cb(envelope, BIT(address, 23) || BIT(address, 15), address);
+}
+
+void xavix_sound_device::grant(bool envelope)
+{
+	advance_bus();
+	if (envelope)
+	{
+		m_envelope_pending = false;
+		if (m_envelope_write)
+			m_descriptors.write_byte(m_envelope_address, m_envelope_data);
+		else if (m_envelope_high)
+			m_envelope_latch = (m_envelope_latch & 0x00ff) | (u16(m_sample_read_cb(m_envelope_address)) << 8);
+		else
+			m_envelope_latch = (m_envelope_latch & 0xff00) | m_sample_read_cb(m_envelope_address);
+	}
+	else
+	{
+		m_wave_pending = false;
+		m_wave_latch = m_sample_read_cb(m_wave_address);
+		// The mixer advances in whole slots. A late read can still
+		// reach the previous voice until count 7 of the following slot.
+		if (m_wave_target < VOICE_COUNT && current_clock() + 7 < m_next_phase)
+			m_voice[m_wave_target].wave_data = (u16(m_wave_latch) << 8) | u8(m_voice[m_wave_target].wave_data);
+		m_wave_target = VOICE_COUNT;
+	}
 }
 
 //-------------------------------------------------
@@ -422,9 +619,14 @@ void xavix_sound_device::advance_to(u64 now)
 			advance_tempo(order[m_control_slot]);
 		}
 		if (phases < VOICE_COUNT)
+		{
+			if (m_bus_timer && phases > m_frame_phase)
+				render_slots(0, m_frame_phase, phases);
 			break;
+		}
 
-		render_frame(m_next_phase - (phases - VOICE_COUNT + 1) * period);
+		u64 const next_frame = m_next_phase - (phases - VOICE_COUNT + 1) * period;
+		render_slots(next_frame, m_bus_timer ? m_frame_phase : 0, VOICE_COUNT);
 		phases -= VOICE_COUNT;
 		m_frame_phase = 0;
 	}
@@ -450,7 +652,7 @@ void xavix_sound_device::advance_tempo(u32 voice_index)
 	}
 }
 
-void xavix_sound_device::render_frame(u64 next_frame)
+void xavix_sound_device::render_slots(u64 next_frame, u32 first, u32 end)
 {
 	const u8 dac_control = m_output_stage.dac_control;
 	const int sample_clock = 3 - BIT(dac_control, 0, 2);
@@ -461,31 +663,43 @@ void xavix_sound_device::render_frame(u64 next_frame)
 	const auto &order = m_output_stage.parallel() ? PARALLEL_VOICE_ORDER : MULTIPLEX_VOICE_ORDER;
 	const u32 control_voice = order[m_control_slot & (VOICE_COUNT - 1)];
 
-	stereo_output total;
+	if (!first)
+	{
+		m_frame_clocks = 0;
+		m_frame_total = {};
+		m_envelope = {};
+	}
+	stereo_output &total = m_frame_total;
 	stereo_output held = m_output_stage.held_output();
-	envelope_update envelope;
 
 	u32 const period = u32(m_rate_divider) + 1;
-	for (u32 phase = 0; phase < std::size(m_voice); phase++)
+	for (u32 phase = first; phase < end; phase++)
 	{
 		// Capacity affects only output latches; every voice continues advancing.
 		const u32 voice = order[phase];
-		// The sequencer renders a frame at a time. Replay the completed
-		// bus requests in the corresponding slots of the following frame.
+		// Original XaviX replays completed reads in the next scan.
+		// Super XaviX has already issued them through the arbiter.
 		u64 const edge = next_frame + (phase + 1) * period;
 		m_sample_bus_clock = edge - std::min(9U, period);
+		if (m_wave_pending)
+			m_wave_target = VOICE_COUNT;
 		const voice_output output = advance_wave(voice);
-		m_output_stage.mix_slot(voice, output, m_rate_divider, event_clocks, held, total);
+		u8 const divider = m_bus_timer ? m_slot_divider : m_rate_divider;
+		m_output_stage.mix_slot(voice, output, divider, event_clocks, held, total);
+		m_frame_clocks += divider + 1;
+		m_slot_divider = m_rate_divider;
 		m_sample_bus_clock = edge - 1;
-		run_control_phase(control_voice, phase, envelope);
+		run_control_phase(control_voice, phase, m_envelope);
 	}
+	if (end < VOICE_COUNT)
+		return;
 
 	m_voice[control_voice].advance_command();
 	if (m_control_slot == VOICE_COUNT - 1)
 		m_output_stage.mono_swap = !m_output_stage.mono_swap;
 	m_control_slot = (m_control_slot + 1) & (VOICE_COUNT - 1);
 
-	const s64 frame_clocks = VOICE_COUNT * (s64(m_rate_divider) + 1);
+	const s64 frame_clocks = m_frame_clocks;
 	auto frame_average = [frame_clocks] (s64 value)
 	{
 		return (value + (value < 0 ? -frame_clocks : frame_clocks)) / (frame_clocks * 2);
@@ -524,7 +738,7 @@ xavix_sound_device::voice_output xavix_sound_device::advance_wave(u32 voice_inde
 	switch (mode)
 	{
 	case WAVE_DIRECT:
-		next_raw = descriptor_byte_r(voice_index, DESCRIPTOR_WAVE_POSITION);
+		next_raw = m_bus_timer ? m_wave_latch : descriptor_byte_r(voice_index, DESCRIPTOR_WAVE_POSITION);
 		break;
 
 	case WAVE_NOISE:
@@ -536,7 +750,7 @@ xavix_sound_device::voice_output xavix_sound_device::advance_wave(u32 voice_inde
 	case WAVE_LOOPING_SAMPLE:
 	case WAVE_ONE_SHOT_SAMPLE:
 		if (carry)
-			next_raw = m_sample_read_cb((u32(bank) << 16) | base);
+			next_raw = m_bus_timer ? m_wave_latch : m_sample_read_cb((u32(bank) << 16) | base);
 		break;
 	}
 
@@ -569,6 +783,8 @@ xavix_sound_device::voice_output xavix_sound_device::advance_wave(u32 voice_inde
 	voice.volume_latch = volume;
 	result.volume[OUTPUT_LEFT] = u8(volume);
 	result.volume[OUTPUT_RIGHT] = u8(volume >> 8);
+	if (m_wave_pending && (mode == WAVE_DIRECT || (mode >= WAVE_LOOPING_SAMPLE && carry)))
+		m_wave_target = voice_index;
 	voice.wave_data = (u16(next_raw) << 8) | bank;
 	return result;
 }
@@ -624,7 +840,7 @@ void xavix_sound_device::run_control_phase(u32 voice_index, u32 phase, envelope_
 		if (active)
 			voice.envelope_state = (voice.envelope_state & 0x00ff) | (u16(u8(phase_counter - rate)) << 8);
 		if (preset)
-			voice.wave_data = descriptor_byte_r(voice_index, DESCRIPTOR_SAMPLE_BANK);
+			voice.wave_data = m_bus_timer ? u8(m_envelope_latch) : descriptor_byte_r(voice_index, DESCRIPTOR_SAMPLE_BANK);
 		break;
 	}
 
@@ -644,7 +860,7 @@ void xavix_sound_device::run_control_phase(u32 voice_index, u32 phase, envelope_
 		break;
 
 	case WRITE_LEFT_ENVELOPE_ADDRESS_PHASE:
-		if (active && envelope.mode == ENVELOPE_LOOPING)
+		if (!m_bus_timer && active && envelope.mode == ENVELOPE_LOOPING)
 			descriptor_byte_w(voice_index, DESCRIPTOR_ENVELOPE_LEFT, u8(voice.envelope_address[OUTPUT_LEFT]));
 		break;
 
@@ -659,7 +875,7 @@ void xavix_sound_device::run_control_phase(u32 voice_index, u32 phase, envelope_
 		break;
 
 	case FINISH_ENVELOPE_PHASE:
-		if (active && envelope.mode == ENVELOPE_LOOPING)
+		if (!m_bus_timer && active && envelope.mode == ENVELOPE_LOOPING)
 			descriptor_byte_w(voice_index, DESCRIPTOR_ENVELOPE_RIGHT, u8(voice.envelope_address[OUTPUT_RIGHT]));
 
 		if (active && envelope.carry)
@@ -670,13 +886,13 @@ void xavix_sound_device::run_control_phase(u32 voice_index, u32 phase, envelope_
 			}
 			else
 			{
-				const u8 left = u8(voice.volume) ? envelope.volume[OUTPUT_LEFT] : 0;
-				const u8 right = u8(voice.volume >> 8) ? envelope.volume[OUTPUT_RIGHT] : 0;
+				const u8 left = u8(voice.volume) ? (m_bus_timer ? u8(m_envelope_latch) : envelope.volume[OUTPUT_LEFT]) : 0;
+				const u8 right = u8(voice.volume >> 8) ? (m_bus_timer ? u8(m_envelope_latch >> 8) : envelope.volume[OUTPUT_RIGHT]) : 0;
 				voice.volume = (u16(right) << 8) | left;
 			}
 		}
 		if (preset)
-			voice.envelope_state = descriptor_byte_r(voice_index, DESCRIPTOR_ENVELOPE_BANK);
+			voice.envelope_state = m_bus_timer ? u8(m_envelope_latch) : descriptor_byte_r(voice_index, DESCRIPTOR_ENVELOPE_BANK);
 		break;
 
 	default:
@@ -693,7 +909,8 @@ void xavix_sound_device::advance_envelope(u32 voice_index, output_channel channe
 	switch (envelope.mode)
 	{
 	case ENVELOPE_DIRECT:
-		volume = descriptor_byte_r(voice_index, channel == OUTPUT_LEFT ? DESCRIPTOR_ENVELOPE_LEFT : DESCRIPTOR_ENVELOPE_RIGHT);
+		if (!m_bus_timer)
+			volume = descriptor_byte_r(voice_index, channel == OUTPUT_LEFT ? DESCRIPTOR_ENVELOPE_LEFT : DESCRIPTOR_ENVELOPE_RIGHT);
 		address += envelope.carry;
 		break;
 
@@ -701,7 +918,8 @@ void xavix_sound_device::advance_envelope(u32 voice_index, output_channel channe
 	case ENVELOPE_ONE_SHOT:
 		if (envelope.carry)
 		{
-			volume = m_sample_read_cb((u32(voice.envelope_state & 0xff) << 16) | address);
+			if (!m_bus_timer)
+				volume = m_sample_read_cb((u32(voice.envelope_state & 0xff) << 16) | address);
 			if (envelope.mode == ENVELOPE_LOOPING)
 				address = (address & 0xfff0) | ((address + 1) & 0x000f);
 			else if (u8(voice.volume >> (channel * 8)) != 0)

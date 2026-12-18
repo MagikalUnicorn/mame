@@ -31,7 +31,9 @@ public:
 
 	// Super XaviX bus clients
 	auto memory_control_callback() { return m_memory_control_cb.bind(); }
-	bool cpu_grant(bool instruction, u32 clocks, u32 beats);
+	u32 cpu_grant(bool instruction, bool write, u32 clocks, u32 first);
+	u32 cpu_burst_clocks(u32 sequential, u32 first, u32 &data_clocks);
+	void sound_request(bool envelope, bool external, u32 address);
 	void dma_request();
 	void sprite_request();
 
@@ -56,6 +58,8 @@ private:
 
 	enum : u16
 	{
+		WAVE = 0x001,
+		ENVELOPE = 0x002,
 		SPRITE = 0x020,
 		DMA = 0x200,
 		CPU_DATA = 0x400,
@@ -73,8 +77,24 @@ private:
 	TIMER_CALLBACK_MEMBER(super_bus_tick);
 	u64 current_clock() const;
 	u16 internal_requests(u64 cycle) const;
-	bool dma_ready(u64 cycle) const;
-	void service_external_dma(u64 cycle);
+
+	struct external_transfer
+	{
+		u64 ready;
+		u32 address;
+		u16 client;
+		u8 remaining;
+		u8 control;
+	};
+
+	static u8 access_clocks(u8 control);
+	static u8 next_clocks(u8 control, u32 address, u32 next);
+	u16 external_requests(u64 cycle) const;
+	void begin_transfer(external_transfer &transfer, u16 client, u64 cycle);
+	u8 steal_cycle(u64 cycle);
+	void complete_transfer(external_transfer &transfer, u64 cycle);
+	void service_external(u64 cycle);
+	void complete_request(u16 client);
 	void schedule_bus();
 	void advance_internal_slot() { m_internal_arbiter_slot = (m_internal_arbiter_slot + 1) & 0x0f; }
 	bool dma_pending() const;
@@ -113,9 +133,13 @@ private:
 	u64 m_sprite_ready;
 	u64 m_read_ready;
 	u64 m_write_ready;
-	u32 m_burst_address;
-	u8 m_burst_remaining;
-	u8 m_burst_control;
+	u16 m_internal_pending;
+	u16 m_external_pending;
+	u16 m_internal_blocked;
+	u64 m_external_last;
+	std::array<u32, 2> m_request_address;
+	external_transfer m_burst;
+	external_transfer m_steal;
 
 	emu_timer *m_bus_timer;
 	u32 m_line_clocks;
