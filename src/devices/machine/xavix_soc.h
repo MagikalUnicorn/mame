@@ -84,6 +84,7 @@ protected:
 	virtual void device_reset() override ATTR_COLD;
 
 	void xavix_lowbus_map(address_map &map) ATTR_COLD;
+	u8 read_external_data(offs_t address) { return m_external_data_read_cb(address); }
 	u8 external_read_clocks(offs_t address, u8 overhead);
 	void configure_common(machine_config &config, xavix_generation generation) ATTR_COLD;
 	virtual void configure_io(machine_config &config) ATTR_COLD;

@@ -8,8 +8,10 @@
 
     Original XaviX timing is inferred from transfer counts on hardware.
     Graphics and sound contention is estimated from scanline demand and
-    the spacing of external reads. Later generations implement register
-    readback only.
+    the spacing of external reads. Super XaviX arbitrates CPU accesses,
+    sprite reads and buffered DMA transfers on independent buses.
+    Its sound, display fetches and plotter don't yet issue timed requests.
+    XaviX2000 implements priority register readback only.
 
 ***************************************************************************/
 
@@ -38,6 +40,8 @@ xavix_bus_device::xavix_bus_device(const machine_config &mconfig, const char *ta
 	, m_cpu_phase_cb(*this, 0)
 	, m_external_read_clocks_cb(*this, 0)
 	, m_graphics_read_cb(*this, 0xff)
+	, m_memory_control_cb(*this, 0)
+	, m_grant_timer(nullptr)
 	, m_bus_timer(nullptr)
 {
 }
@@ -88,15 +92,32 @@ void xavix_bus_device::device_start()
 		save_item(NAME(m_sustained_wait));
 		save_item(NAME(m_internal_phase));
 		save_item(NAME(m_external_phase));
-		save_item(NAME(m_external_arbiter_slot));
 		save_item(NAME(m_row_bytes));
 		save_item(NAME(m_external_idle));
-		save_item(NAME(m_internal_arbiter_slot));
 		save_item(NAME(m_cpu_wait_clocks));
 		save_item(NAME(m_first_dma_byte));
 		save_item(NAME(m_low_dma_irq_clocks));
 		save_item(NAME(m_sprite_dma_phase));
 		save_item(NAME(m_sprite_dma_requested));
+	}
+	else if (m_generation == xavix_generation::SUPER_XAVIX)
+	{
+		m_grant_timer = timer_alloc(FUNC(xavix_bus_device::super_bus_tick), this);
+		save_item(NAME(m_internal_cpu));
+		save_item(NAME(m_internal_last));
+		save_item(NAME(m_external_cpu));
+		save_item(NAME(m_release_end));
+		save_item(NAME(m_sprite_ready));
+		save_item(NAME(m_read_ready));
+		save_item(NAME(m_write_ready));
+		save_item(NAME(m_burst_address));
+		save_item(NAME(m_burst_remaining));
+		save_item(NAME(m_burst_control));
+	}
+	if (m_generation != xavix_generation::XAVIX_2000)
+	{
+		save_item(NAME(m_internal_arbiter_slot));
+		save_item(NAME(m_external_arbiter_slot));
 	}
 	save_item(NAME(m_internal_arbiter_select));
 	save_item(NAME(m_internal_arbiter_ctrl));
@@ -129,10 +150,8 @@ void xavix_bus_device::device_reset()
 		m_sustained_wait.fill(0);
 		m_internal_phase = 0;
 		m_external_phase = 0;
-		m_external_arbiter_slot = 0;
 		m_row_bytes = 0;
 		m_external_idle = COLUMN_CLOCKS;
-		m_internal_arbiter_slot = 0;
 		m_cpu_wait_clocks = 0;
 		m_first_dma_byte = false;
 		m_low_dma_irq_clocks = xavix_device::CLOCK_DIVIDER;
@@ -142,10 +161,184 @@ void xavix_bus_device::device_reset()
 		m_line_clocks = (attotime_to_clocks(screen.scan_period() * 2) + 1) / 2;
 		m_bus_timer->adjust(screen.time_until_pos((screen.vpos() + 1) % screen.height()), 0, screen.scan_period());
 	}
+	else if (m_grant_timer)
+	{
+		m_grant_timer->enable(false);
+		m_internal_cpu = 0;
+		m_internal_last = 0;
+		m_external_cpu = 0;
+		m_release_end = 0;
+		m_sprite_ready = 0;
+		m_read_ready = 0;
+		m_write_ready = 0;
+		m_burst_address = 0;
+		m_burst_remaining = 0;
+		m_burst_control = 0;
+	}
+	m_internal_arbiter_slot = 0;
+	m_external_arbiter_slot = 0;
 	std::ranges::fill(m_internal_arbiter_select, 0);
 	m_internal_arbiter_ctrl = 0;
 	std::ranges::fill(m_external_arbiter_select, 0);
-	external_arbiter_ctrl_w(0);
+	m_external_arbiter_ctrl = 0;
+	if (m_bus_timer)
+		m_dma->external_release_w(0);
+}
+
+//-------------------------------------------------
+//  Super XaviX
+//-------------------------------------------------
+
+// In each slot, first consider requests in the selected group. Ties and
+// unclaimed slots use the fixed priority order (low bit first).
+u16 xavix_bus_device::select_request(u16 requests, u8 mode, bool external)
+{
+	u16 const preferred = requests & (external ? EXTERNAL_PRIORITY[mode] : INTERNAL_PRIORITY[mode]);
+	u16 const eligible = preferred ? preferred : requests;
+	return eligible & -eligible;
+}
+
+u8 xavix_bus_device::internal_priority(u64 cycle) const
+{
+	// A back-to-back grant sees the slot before the previous acknowledgement.
+	return m_internal_arbiter_select[(m_internal_arbiter_slot - (cycle == m_internal_last + 1)) & 15];
+}
+
+u64 xavix_bus_device::current_clock() const
+{
+	return (attotime_to_clocks(machine().time() * 2) + 1) / 2;
+}
+
+u16 xavix_bus_device::internal_requests(u64 cycle) const
+{
+	return ((m_video->sprite_dma_active() && cycle >= m_sprite_ready) ? SPRITE : 0)
+			| ((m_dma->write_requested() && cycle >= m_write_ready) ? DMA : 0);
+}
+
+bool xavix_bus_device::dma_ready(u64 cycle) const
+{
+	return m_dma->read_requested() && cycle >= m_read_ready && cycle >= m_external_cpu
+			&& cycle >= m_release_end && !BIT(m_external_arbiter_ctrl, 1);
+}
+
+bool xavix_bus_device::cpu_grant(bool instruction, u32 clocks, u32 beats)
+{
+	u16 const cpu = instruction ? CPU_INSTRUCTION : CPU_DATA;
+	if (!clocks)
+	{
+		// The internal data phase follows the request by one clock.
+		if (m_grant_timer->enabled())
+		{
+			u64 const cycle = current_clock() + 1;
+			if (select_request(internal_requests(cycle) | cpu, internal_priority(cycle), false) != cpu)
+				return false;
+			m_internal_cpu = cycle;
+			m_internal_last = cycle;
+		}
+		advance_internal_slot();
+	}
+	else
+	{
+		u64 const cycle = current_clock() + 1;
+		if (BIT(m_external_arbiter_ctrl, 1) || cycle < m_release_end || m_burst_remaining)
+			return false;
+		u8 const slot = (m_external_arbiter_slot - (cycle == m_external_cpu)) & 7;
+		if (dma_ready(cycle) && select_request(DMA | cpu, m_external_arbiter_select[slot], true) != cpu)
+			return false;
+		m_external_cpu = cycle + clocks;
+		m_external_arbiter_slot = (m_external_arbiter_slot + beats) & 7;
+	}
+	return true;
+}
+
+void xavix_bus_device::schedule_bus()
+{
+	if (!m_grant_timer->enabled() && (m_video->sprite_dma_active() || m_burst_remaining
+			|| m_dma->write_requested() || (m_dma->read_requested() && !BIT(m_external_arbiter_ctrl, 1))))
+		m_grant_timer->adjust(clocks_to_attotime(1));
+}
+
+void xavix_bus_device::dma_request()
+{
+	if (!m_burst_remaining)
+		m_read_ready = current_clock() + 2;
+	schedule_bus();
+}
+
+void xavix_bus_device::sprite_request()
+{
+	m_sprite_ready = current_clock() + 2;
+	schedule_bus();
+}
+
+void xavix_bus_device::service_external_dma(u64 cycle)
+{
+	if (!m_burst_remaining)
+	{
+		if (!dma_ready(cycle))
+			return;
+		// CPU writes to the DMA source affect the next request. The
+		// external address latch advances independently within a burst.
+		m_burst_address = m_dma->source_address();
+		u32 const region = BIT(m_burst_address, 21, 2);
+		m_burst_control = m_memory_control_cb(region < 2 ? 0 : region - 1);
+		m_burst_remaining = m_dma->burst_length();
+		u8 const clocks = BIT(m_burst_control, 1, 3);
+		m_read_ready = cycle + (clocks ? clocks : 8) - 1;
+	}
+	if (cycle < m_read_ready)
+		return;
+
+	// Page reads stop at the next four-byte boundary. A word uses one
+	// arbitration slot even when both byte lanes are enabled.
+	bool const word = BIT(m_burst_control, 0);
+	u8 const lanes = word ? 2 : 1;
+	u8 const count = word ? 2 - BIT(m_burst_address, 0) : 1;
+	if (!m_dma->write_requested())
+		m_write_ready = cycle + 2;
+	m_dma->accept_read(m_burst_address, lanes);
+	m_external_arbiter_slot = (m_external_arbiter_slot + 1) & 7;
+	if (m_burst_remaining <= lanes || !m_dma->active())
+	{
+		m_burst_remaining = 0;
+		if (BIT(m_external_arbiter_ctrl, 1))
+			m_release_end = cycle + 10;
+	}
+	else
+	{
+		m_burst_address += count;
+		m_burst_remaining -= count;
+		u8 const page = BIT(m_burst_control, 4, 2);
+		u8 const clocks = page ? BIT(m_burst_control, 6, 2) : BIT(m_burst_control, 1, 3);
+		m_read_ready = cycle + (clocks ? clocks : (page ? 4 : 8));
+	}
+}
+
+TIMER_CALLBACK_MEMBER(xavix_bus_device::super_bus_tick)
+{
+	u64 const cycle = current_clock();
+	if (cycle != m_internal_cpu)
+	{
+		switch (select_request(internal_requests(cycle), internal_priority(cycle), false))
+		{
+		case SPRITE:
+			m_video->accept_sprite_read();
+			m_internal_last = cycle;
+			m_sprite_ready = cycle + 2;
+			advance_internal_slot();
+			break;
+		case DMA:
+			m_dma->accept_write();
+			m_internal_last = cycle;
+			m_write_ready = cycle + 2;
+			if (!m_burst_remaining && !m_dma->write_requested())
+				m_read_ready = cycle + 3;
+			advance_internal_slot();
+			break;
+		}
+	}
+	service_external_dma(cycle);
+	schedule_bus();
 }
 
 //-------------------------------------------------
@@ -167,7 +360,7 @@ TIMER_CALLBACK_MEMBER(xavix_bus_device::bus_scanline)
 	// Use the last line's sample and envelope reads, including muted voices.
 	m_sound->synchronize();
 	m_line_sound_reads = std::exchange(m_sound_reads, 0);
-	u64 const start = (attotime_to_clocks(machine().time() * 2) + 1) / 2;
+	u64 const start = current_clock();
 	m_grid_start = start + m_video->fetch_origin();
 	while (m_sound_head != m_sound_position && m_sound_clock[m_sound_head] < start)
 		++m_sound_head;
@@ -243,7 +436,7 @@ u32 xavix_bus_device::dma_grant(u8 clocks, u8 launch)
 	// CPU and DMA read lengths also include the two turnaround clocks.
 	if (m_line_sound_reads)
 		m_sound->synchronize();
-	u64 const issue = (attotime_to_clocks(machine().time() * 2) + 1) / 2 + launch;
+	u64 const issue = current_clock() + launch;
 	u64 grant = std::max(issue, m_bus_free);
 	u8 const slot = BIT(m_external_arbiter_ctrl, 0) ? m_external_arbiter_select[m_external_arbiter_slot] : 0;
 	m_external_arbiter_slot = (m_external_arbiter_slot + 1) & 7;
@@ -632,7 +825,24 @@ u8 xavix_bus_device::external_arbiter_ctrl_r()
 void xavix_bus_device::external_arbiter_ctrl_w(u8 data)
 {
 	// On Super XaviX, bit 0 is stored without changing bus priority.
-	m_external_arbiter_ctrl = data & 0x03;
-	if (m_generation == xavix_generation::ORIGINAL)
+	u8 const previous = std::exchange(m_external_arbiter_ctrl, data & 0x03);
+	if (m_bus_timer)
 		m_dma->external_release_w(BIT(data, 1));
+	else if (m_grant_timer && BIT(previous ^ data, 1))
+	{
+		// FREE is sampled at a burst boundary. A pulse entirely inside a
+		// burst has no effect. Releasing the pins takes eight clocks.
+		u64 const now = current_clock();
+		if (!m_burst_remaining)
+		{
+			if (BIT(data, 1))
+				m_release_end = std::max(now + 1, m_external_cpu) + 9;
+			else if (now < m_external_cpu)
+				m_release_end = 0;
+			else
+				m_release_end = std::max(m_release_end, now + 3);
+		}
+		if (!BIT(data, 1))
+			schedule_bus();
+	}
 }

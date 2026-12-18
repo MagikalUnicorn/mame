@@ -52,6 +52,7 @@ xavix_video_device::xavix_video_device(const machine_config &mconfig, device_typ
 	, m_nmi_cb(*this)
 	, m_vblank_cb(*this)
 	, m_sprite_dma_source_cb(*this, 0xff)
+	, m_sprite_request_cb(*this)
 	, m_spriteram(*this, "spriteram")
 	, m_tilemap1_regs(*this, "tilemap1_regs")
 	, m_tilemap2_regs(*this, "tilemap2_regs")
@@ -218,6 +219,7 @@ void xavix_video_device::device_start()
 	decode_graphics();
 	m_video_read_cb.resolve();
 	m_tilemap_enable_cb.resolve_safe();
+	m_sprite_request_cb.resolve();
 	screen().register_screen_bitmap(m_pen_bitmap);
 	m_color_effect_palette = std::make_unique<pen_t[]>(palette().entries() * COLOR_EFFECT_NOISE_LEVELS);
 
@@ -685,7 +687,9 @@ void xavix_video_device::sprite_dma_ctrl_w(u8 data)
 	// not abort a transfer, and reasserting it does not postpone the next byte.
 	m_sprite_dma_count = m_sprite_dma_len;
 	m_sprite_dma_row = 0;
-	if (start)
+	if (start && !m_sprite_request_cb.isnull())
+		m_sprite_request_cb();
+	else if (start)
 	{
 		// General DMA can also write the control register, outside a CPU cycle.
 		m_sprite_dma_cpu_started = machine().scheduler().currently_executing() && !machine().side_effects_disabled();
@@ -715,7 +719,7 @@ void xavix_video_device::grant_sprite_dma(u32 bytes, u32 clocks, bool shared)
 	m_sprite_dma_timer->adjust(interval, bytes, interval);
 }
 
-TIMER_CALLBACK_MEMBER(xavix_video_device::sprite_dma_tick)
+void xavix_video_device::accept_sprite_read()
 {
 	// Finish displayed rows before changing sprite RAM; mapped source reads
 	// may return through video registers, whose readback must not advance DMA.
@@ -740,6 +744,11 @@ TIMER_CALLBACK_MEMBER(xavix_video_device::sprite_dma_tick)
 			update_video_irq_source();
 		}
 	}
+}
+
+TIMER_CALLBACK_MEMBER(xavix_video_device::sprite_dma_tick)
+{
+	accept_sprite_read();
 
 	// The scheduler can run the next CPU access only once another
 	// complete CPU cycle fits. Allow for this before resuming free-running

@@ -29,6 +29,12 @@ public:
 
 	void map(address_map &map) ATTR_COLD;
 
+	// Super XaviX bus clients
+	auto memory_control_callback() { return m_memory_control_cb.bind(); }
+	bool cpu_grant(bool instruction, u32 clocks, u32 beats);
+	void dma_request();
+	void sprite_request();
+
 	int cpu_wait_r() const;
 	u8 cpu_access(bool external, u8 read_clocks);
 	void before_cpu_read(u8 clocks);
@@ -48,7 +54,28 @@ private:
 	static constexpr u8 MIN_WAIT_READ_CLOCKS = 6;
 	static constexpr u32 COLUMN_CLOCKS = 8 * xavix_video_device::PICTURE_PIXEL_CLOCKS;
 
+	enum : u16
+	{
+		SPRITE = 0x020,
+		DMA = 0x200,
+		CPU_DATA = 0x400,
+		CPU_INSTRUCTION = 0x800
+	};
+
+	// Sound, video, plotter, DMA, data and instructions. Sprite and tile map
+	// readers use only the internal bus.
+	static constexpr u16 INTERNAL_PRIORITY[4] = { 0, 0x1fc, DMA, CPU_DATA | CPU_INSTRUCTION };
+	static constexpr u16 EXTERNAL_PRIORITY[4] = { 0, 0x01c, 0x100 | DMA, CPU_DATA | CPU_INSTRUCTION };
+
+	static u16 select_request(u16 requests, u8 mode, bool external);
+	u8 internal_priority(u64 cycle) const;
 	TIMER_CALLBACK_MEMBER(bus_scanline);
+	TIMER_CALLBACK_MEMBER(super_bus_tick);
+	u64 current_clock() const;
+	u16 internal_requests(u64 cycle) const;
+	bool dma_ready(u64 cycle) const;
+	void service_external_dma(u64 cycle);
+	void schedule_bus();
 	void advance_internal_slot() { m_internal_arbiter_slot = (m_internal_arbiter_slot + 1) & 0x0f; }
 	bool dma_pending() const;
 	u8 arbitrate_dma(u8 read_clocks, u8 phase, bool cpu_first);
@@ -71,11 +98,24 @@ private:
 	devcb_read8 m_cpu_phase_cb;
 	devcb_read8 m_external_read_clocks_cb;
 	devcb_read8 m_graphics_read_cb;
+	devcb_read8 m_memory_control_cb;
 
 	std::array<u8, 16> m_internal_arbiter_select;
 	u8 m_internal_arbiter_ctrl;
 	std::array<u8, 8> m_external_arbiter_select;
 	u8 m_external_arbiter_ctrl;
+
+	emu_timer *m_grant_timer;
+	u64 m_internal_cpu;
+	u64 m_internal_last;
+	u64 m_external_cpu;
+	u64 m_release_end;
+	u64 m_sprite_ready;
+	u64 m_read_ready;
+	u64 m_write_ready;
+	u32 m_burst_address;
+	u8 m_burst_remaining;
+	u8 m_burst_control;
 
 	emu_timer *m_bus_timer;
 	u32 m_line_clocks;

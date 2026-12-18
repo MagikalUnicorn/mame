@@ -15,7 +15,7 @@ class xavix_dma_device : public device_t
 public:
 	xavix_dma_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock);
 
-	// Without programmable bus timing, both phases take four master clocks.
+	template <typename... T> void set_bus_request_callback(T &&... args) { m_bus_request_cb.set(std::forward<T>(args)...); }
 	template <typename... T> void set_read_clocks_callback(T &&... args) { m_read_clocks_cb.set(std::forward<T>(args)...); }
 	auto completion_clocks_callback() { return m_completion_clocks_cb.bind(); }
 	auto source_read_callback() { return m_source_read_cb.bind(); }
@@ -37,6 +37,14 @@ public:
 	void delay_transfer(u8 clocks);
 	void external_release_w(int state);
 
+	// Super XaviX uses separate external read and internal write grants.
+	bool read_requested() const;
+	bool write_requested() const;
+	u32 source_address() const;
+	u8 burst_length() const;
+	void accept_read(u32 address, u8 lanes);
+	void accept_write();
+
 protected:
 	// device_t implementation
 	virtual void device_start() override ATTR_COLD;
@@ -53,13 +61,14 @@ private:
 	void len_w(offs_t offset, u8 data);
 	u8 mode_r();
 	void mode_w(u8 data);
-	u32 source_address() const;
+	void write_destination(u8 data);
 	void schedule_transfer(bool start = false);
 	void complete_transfer(bool acknowledge = false);
 	void update_irq();
 	TIMER_CALLBACK_MEMBER(transfer_tick);
 	TIMER_CALLBACK_MEMBER(completion_tick);
 
+	device_delegate<void ()> m_bus_request_cb;
 	device_delegate<u32 (offs_t, bool)> m_read_clocks_cb;
 	devcb_read8 m_completion_clocks_cb;
 	devcb_read8 m_source_read_cb;
@@ -71,6 +80,8 @@ private:
 	std::array<u8, 2> m_len;
 	u8 m_ctrl;
 	u8 m_mode;
+	std::array<u8, 4> m_buffer;
+	u8 m_buffer_read;
 	u8 m_pending_data;
 	bool m_external_release;
 	bool m_source_latched;

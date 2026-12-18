@@ -8,10 +8,13 @@
 
 #include "xavix2000.h"
 
+#include <utility>
+
 class superxavix_device : public xavix2000_device {
 public:
 	superxavix_device(const machine_config &mconfig, const char *tag, device_t *owner, uint32_t clock);
 	auto memory_control_callback() { return m_memory_control_cb.bind(); }
+	template <typename... T> void set_bus_grant_callback(T &&... args) { m_bus_grant_cb.set(std::forward<T>(args)...); }
 
 protected:
 	virtual void device_start() override ATTR_COLD;
@@ -102,7 +105,10 @@ private:
 	u8 memory_access(u32 address, access_kind kind, u8 data = 0);
 	bool wait_for_cycle(u64 cycle);
 	bool advance_external_bus(u64 cycle);
-	void start_external_access();
+	bool start_external_access();
+	bool wait_for_grant(u32 clocks, u32 beats);
+	u32 transfer_bytes(u32 address) const { return BIT(m_bus_control, 0) ? 2 - BIT(address, 0) : 1; }
+	u32 burst_cycles(u32 address, u32 next) const;
 	void observe_address(u32 address);
 	u8 raw_instruction(u32 address);
 	static bool internal_address(u32 address) { return !(address & 0x808000); }
@@ -110,6 +116,7 @@ private:
 	static u32 page_cycles(u8 control) { u32 const cycles = BIT(control, 6, 2); return cycles ? cycles : 4; }
 
 	devcb_read8 m_memory_control_cb;
+	device_delegate<bool (bool instruction, u32 clocks, u32 beats)> m_bus_grant_cb;
 	u32 m_instruction_tag;
 	u8 m_instruction_cache[4];
 	u8 m_instruction_valid;

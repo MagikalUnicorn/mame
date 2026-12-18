@@ -51,6 +51,7 @@ public:
 	auto nmi_callback() { return m_nmi_cb.bind(); }
 	auto vblank_callback() { return m_vblank_cb.bind(); }
 	auto sprite_dma_source_callback() { return m_sprite_dma_source_cb.bind(); }
+	template <typename... T> void set_sprite_request_callback(T &&... args) { m_sprite_request_cb.set(std::forward<T>(args)...); }
 
 	virtual void map(address_map &map) ATTR_COLD;
 	virtual u32 screen_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect);
@@ -59,6 +60,7 @@ public:
 	int fetch_origin() const { return -counter_offset().first * PICTURE_PIXEL_CLOCKS; }
 	int sprite_dma_active() const { return (m_sprite_dma_ctrl & SPRITE_DMA_RUN) != 0; }
 	bool sprite_dma_cpu_started() const { return m_sprite_dma_cpu_started; }
+	void accept_sprite_read();
 	void run_sprite_dma();
 	void grant_sprite_dma(u32 bytes, u32 clocks, bool shared);
 
@@ -258,6 +260,7 @@ protected:
 	devcb_write_line m_nmi_cb;
 	devcb_write_line m_vblank_cb;
 	devcb_read8 m_sprite_dma_source_cb;
+	device_delegate<void ()> m_sprite_request_cb;
 	required_shared_ptr<u8> m_spriteram;
 	required_shared_ptr<u8> m_tilemap1_regs;
 	required_shared_ptr<u8> m_tilemap2_regs;
