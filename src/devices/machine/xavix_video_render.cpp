@@ -949,10 +949,10 @@ device_delegate<u8 (u32)> &superxavix_video_device::tile_read_callback()
 	return m_graphics_read_cb;
 }
 
-void superxavix_video_device::advance_bitmap_row(int scanline, u16 &position, bitmap_row &row) const
+void superxavix_video_device::advance_bitmap_row(bool reference, u16 &position, bitmap_row &row) const
 {
 	u16 const previous_position = position;
-	if (scanline == m_bitmap_reference)
+	if (reference)
 	{
 		row.offset = u32(get_u16le(&m_bitmap_params[BITMAP_ADDRESS_TOP])) << 3;
 		position = 0;
@@ -990,7 +990,7 @@ void superxavix_video_device::update_bitmap_rows(int scanline)
 	while (m_bitmap_scanline < scanline)
 	{
 		++m_bitmap_scanline;
-		advance_bitmap_row(m_bitmap_scanline, m_bitmap_position, row);
+		advance_bitmap_row(m_bitmap_scanline == m_bitmap_reference, m_bitmap_position, row);
 		m_bitmap_rows[m_bitmap_scanline] = row;
 	}
 	m_bitmap_source_offset = row.offset;
@@ -1050,7 +1050,7 @@ void superxavix_video_device::mix_bitmap_layer(screen_device &screen, const rect
 	{
 		int const scanline = y + yoffset;
 		while (preview_scanline < scanline)
-			advance_bitmap_row(++preview_scanline, preview_position, preview);
+			advance_bitmap_row(++preview_scanline == m_bitmap_reference, preview_position, preview);
 		bitmap_row const &row = (scanline <= m_bitmap_scanline) ? m_bitmap_rows[scanline] : preview;
 		if (!row.enabled)
 			continue;

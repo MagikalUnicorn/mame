@@ -225,7 +225,7 @@ void superxavix_soc_device::device_add_mconfig(machine_config &config)
 {
 	XAVIX_BUS(config, m_bus, DERIVED_CLOCK(1, 1), xavix_generation::SUPER_XAVIX);
 	superxavix_device &cpu(SUPERXAVIX(config, m_maincpu, DERIVED_CLOCK(1, 1)));
-	SUPERXAVIX_VIDEO(config, m_video, DERIVED_CLOCK(1, 1));
+	superxavix_video_device &video(SUPERXAVIX_VIDEO(config, m_video, DERIVED_CLOCK(1, 1)));
 	cpu.set_addrmap(xavix_device::AS_LOW_BUS, *this, &superxavix_soc_device::superxavix_lowbus_map);
 	configure_common(config, xavix_generation::SUPER_XAVIX);
 	m_sound->sample_read_callback().set(*this, FUNC(xavix_soc_device::read_banked_data_bypass));
@@ -242,7 +242,8 @@ void superxavix_soc_device::device_add_mconfig(machine_config &config)
 	cpu.set_burst_clocks_callback(m_bus, FUNC(xavix_bus_device::cpu_burst_clocks));
 	m_sound->set_bus_request_callback(m_bus, FUNC(xavix_bus_device::sound_request));
 	m_bus->memory_control_callback().set(FUNC(superxavix_soc_device::cpu_memory_control_r));
-	m_video->set_sprite_request_callback(m_bus, FUNC(xavix_bus_device::sprite_request));
+	video.set_sprite_request_callback(m_bus, FUNC(xavix_bus_device::sprite_request));
+	video.set_fetch_request_callback(m_bus, FUNC(xavix_bus_device::video_request));
 	m_dma->set_bus_request_callback(m_bus, FUNC(xavix_bus_device::dma_request));
 }
 

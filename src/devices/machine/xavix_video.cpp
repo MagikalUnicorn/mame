@@ -8,7 +8,7 @@
     and timing files.
 
     TODO:
-    - Model shared-bus contention and sprite RAM read/write timing.
+    - Verify sprite RAM read/write timing during descriptor scans.
     - Establish shared-bus bitmap-palette access by the renderer and DMA.
     - Establish the reset behaviour of the bitmap source-bottom
       registers.
@@ -80,6 +80,7 @@ superxavix_video_device::superxavix_video_device(const machine_config &mconfig, 
 	: xavix_video_device(mconfig, SUPERXAVIX_VIDEO, tag, owner, clock, PICTURE_PIXEL_CLOCKS / OUTPUT_PIXEL_CLOCKS, noise_mode::PARALLEL)
 	, m_graphics_read_cb(*this)
 	, m_bitmap_read_cb(*this)
+	, m_fetch_request_cb(*this)
 	, m_extended_segment_regs(*this, "extended_segment_regs")
 	, m_video_timing_regs(*this, "video_timing_regs")
 	, m_video_position_regs(*this, "video_position_regs")
@@ -87,6 +88,7 @@ superxavix_video_device::superxavix_video_device(const machine_config &mconfig, 
 	, m_bitmap_palram_l(*this, "bitmap_palram_l")
 	, m_bitmap_params(*this, "bitmap_params")
 {
+	set_tilemap_enable_callback(*this, FUNC(superxavix_video_device::schedule_fetches));
 }
 
 void xavix_video_device::map(address_map &map)
@@ -287,9 +289,49 @@ void superxavix_video_device::device_start()
 	xavix_video_device::device_start();
 	m_graphics_read_cb.resolve();
 	m_bitmap_read_cb.resolve();
+	m_fetch_request_cb.resolve();
+	m_fetch_timer = timer_alloc(FUNC(superxavix_video_device::fetch_tick), this);
 	screen().register_screen_bitmap(m_output_bitmap);
 	m_video_field_timer = timer_alloc(FUNC(superxavix_video_device::video_field_start), this);
 	m_picture_nmi_timer = timer_alloc(FUNC(superxavix_video_device::picture_nmi), this);
+
+	save_item(STRUCT_MEMBER(m_map_fetch, entry));
+	save_item(STRUCT_MEMBER(m_map_fetch, address));
+	save_item(STRUCT_MEMBER(m_map_fetch, grid));
+	save_item(STRUCT_MEMBER(m_map_fetch, plane));
+	save_item(STRUCT_MEMBER(m_map_fetch, pending));
+	save_item(STRUCT_MEMBER(m_map_fetch, valid));
+	save_item(NAME(m_scan_time));
+	save_item(NAME(m_scan_index));
+	save_item(NAME(m_scan_address));
+	save_item(NAME(m_scan_x));
+	save_item(NAME(m_scan_y));
+	save_item(NAME(m_scan_bytes));
+	save_item(NAME(m_scan_width));
+	save_item(NAME(m_scan_height));
+	save_item(NAME(m_scan_flip_y));
+	save_item(NAME(m_strip_ready));
+	save_item(NAME(m_strip_address));
+	save_item(NAME(m_strip_bytes));
+	save_item(NAME(m_strip_width));
+	save_item(NAME(m_decoder_clock));
+	save_item(NAME(m_decoder_reads));
+	save_item(NAME(m_pixel_bytes));
+	save_item(NAME(m_pixel_returned));
+	save_item(NAME(m_pixel_bpp));
+	save_item(NAME(m_pixel_address));
+	save_item(NAME(m_pixel_remaining));
+	save_item(NAME(m_pixel_request));
+	save_item(NAME(m_fetch_row.offset));
+	save_item(NAME(m_fetch_row.enabled));
+	save_item(NAME(m_fetch_position));
+	save_item(NAME(m_fetch_column));
+	save_item(NAME(m_bitmap_pixel_clock));
+	save_item(NAME(m_bitmap_restart));
+	save_item(NAME(m_bitmap_x));
+	save_item(NAME(m_bitmap_bits));
+	save_item(NAME(m_bitmap_horizontal_gate));
+	save_item(NAME(m_bitmap_request));
 
 	save_item(STRUCT_MEMBER(m_palette_ports, index));
 	save_item(STRUCT_MEMBER(m_palette_ports, color_latch));
@@ -380,6 +422,28 @@ void superxavix_video_device::device_reset()
 	std::fill(&m_bitmap_params[BITMAP_ADDRESS_LEFT], &m_bitmap_params[BITMAP_CTRL] + 1, 0x00);
 	m_bitmap_params[BITMAP_RESOLUTION] = 0xf0;
 	xavix_video_device::device_reset();
+	m_map_fetch = {};
+	m_scan_time = m_video_counter_ticks + 1;
+	m_scan_index = 0;
+	m_scan_address = m_scan_x = m_scan_y = 0;
+	m_scan_bytes = m_scan_width = m_scan_height = 0;
+	m_scan_flip_y = false;
+	m_strip_ready = 0;
+	m_strip_address = m_strip_bytes = m_strip_width = 0;
+	m_decoder_clock = 0;
+	m_decoder_reads.fill(0);
+	m_pixel_bytes = m_pixel_returned = m_pixel_bpp = 0;
+	m_pixel_address = m_pixel_remaining = m_pixel_request = 0;
+	m_fetch_row = {};
+	m_fetch_position = m_fetch_column = 0;
+	m_bitmap_pixel_clock = m_video_counter_ticks;
+	m_bitmap_restart = ~u64(0);
+	m_bitmap_x = m_bitmap_bits = 0;
+	m_bitmap_horizontal_gate = false;
+	m_bitmap_request = 0;
+	if (!m_fetch_request_cb.isnull())
+		m_fetch_timer->adjust(attotime::zero);
+
 	m_bitmap_scanline = screen().vpos() - 1;
 	int const origin = (m_video_standard == video_standard::PAL) ? BITMAP_VERTICAL_ORIGIN_PAL : BITMAP_VERTICAL_ORIGIN_NTSC;
 	m_bitmap_reference = PICTURE_FIRST_ROW - origin + render_offset().second - 1;
@@ -574,6 +638,27 @@ void xavix_video_device::spriteram_w(offs_t offset, u8 data)
 	}
 }
 
+void superxavix_video_device::spriteram_w(offs_t offset, u8 data)
+{
+	xavix_video_device::spriteram_w(offset, data);
+
+	// Revisit a descriptor skipped by lookahead if the CPU or DMA changes
+	// it before its scan clock. A descriptor already selected stays latched.
+	u8 const distance = m_scan_index - offset;
+	if (distance && !m_scan_bytes && !m_fetch_request_cb.isnull())
+	{
+		u64 const now = (attotime_to_clocks(machine().time() * 2) + 1) / 2;
+		if (m_scan_time > now + distance)
+		{
+			m_scan_index = u8(offset);
+			m_scan_time -= distance;
+			attotime const delay = clocks_to_attotime(m_scan_time) - machine().time();
+			if (!m_fetch_timer->enabled() || m_fetch_timer->remaining() > delay)
+				m_fetch_timer->adjust(delay);
+		}
+	}
+}
+
 void superxavix_video_device::bitmap_params_w(offs_t offset, u8 data)
 {
 	LOGMASKED(LOG_REGISTERS, "%s: bitmap_params_w %02x %02x\n", machine().describe_context(), offset, data);
@@ -595,8 +680,13 @@ void superxavix_video_device::bitmap_params_w(offs_t offset, u8 data)
 	// Latch elapsed rows with the old parameters, including during blanking.
 	update_bitmap_rows(scanline);
 	if (data != m_bitmap_params[offset])
+	{
 		screen().update_partial(scanline);
-	m_bitmap_params[offset] = data;
+		if (!m_fetch_request_cb.isnull())
+			advance_bitmap_pixels((attotime_to_clocks(machine().time() * 2) + 1) / 2);
+		m_bitmap_params[offset] = data;
+		schedule_fetches();
+	}
 }
 
 void xavix_video_device::segment_regs_w(offs_t offset, u8 data)

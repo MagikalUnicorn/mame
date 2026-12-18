@@ -125,7 +125,10 @@ void superxavix_video_device::video_timing_regs_w(offs_t offset, u8 data)
 	sync_video_counters();
 	m_video_timing_regs[offset] = data;
 	if ((offset == TIMING_HORIZONTAL_TOTAL) || (offset == TIMING_HALF_LINES))
+	{
 		schedule_picture_irqs();
+		schedule_fetches();
+	}
 }
 
 void xavix_video_device::reset_video_timing()
@@ -394,6 +397,418 @@ xavix_video_device::picture_event_delays xavix_video_device::predict_picture_del
 }
 
 //-------------------------------------------------
+//  Super XaviX display fetches
+//-------------------------------------------------
+
+// Both picture maps run ahead of the beam. The bitmap has its own clock
+// and uses the raw horizontal and vertical counters. Neither depends on
+// the screen update callback or on which part of the field is drawn.
+void superxavix_video_device::schedule_fetches()
+{
+	if (!m_fetch_request_cb.isnull())
+	{
+		// A register write must not postpone a pending counter reload.
+		attotime const interval = clocks_to_attotime(1);
+		if (!m_fetch_timer->enabled() || m_fetch_timer->remaining() > interval)
+			m_fetch_timer->adjust(interval);
+	}
+}
+
+TIMER_CALLBACK_MEMBER(superxavix_video_device::fetch_tick)
+{
+	sync_video_counters();
+	update_fetches();
+}
+
+void superxavix_video_device::update_fetches()
+{
+	u64 const now = (attotime_to_clocks(machine().time() * 2) + 1) / 2;
+	counter_config const config = counter_parameters();
+	video_counters beam = m_video_counters;
+	if (now > m_video_counter_ticks)
+		advance_counters(config, beam, now - m_video_counter_ticks);
+
+	// Stop at counter reloads and eight-pixel boundaries, or earlier when
+	// a producer will need the bus. Completions can also wake the pipeline.
+	u32 delay = counter_interval(config, beam);
+	if ((beam.picture_y >= PICTURE_FIRST_ROW - 1 && beam.picture_y < PICTURE_END_ROW)
+			|| ((m_tilemap1_regs[TILEMAP_CTRL] | m_tilemap2_regs[TILEMAP_CTRL]) & TILEMAP_ENABLE))
+		delay = std::min<u32>(delay, 64 - (beam.picture_x & 63));
+	fetch_bitmap(now, beam, delay);
+	fetch_graphics(now, beam, delay);
+	m_fetch_timer->adjust(clocks_to_attotime(now + delay) - machine().time());
+}
+
+void superxavix_video_device::fetch_complete(fetch_type type, u8 bytes)
+{
+	if (type == fetch_type::BITMAP)
+	{
+		assert(bytes <= m_bitmap_request);
+		m_fetch_column = (m_fetch_column + bytes) & 0x03ff;
+		m_bitmap_request -= bytes;
+	}
+	else if (type == fetch_type::PIXEL)
+	{
+		assert(bytes <= m_pixel_request && m_pixel_request <= m_pixel_remaining);
+		m_pixel_address = (m_pixel_address + bytes) & 0x07ffffff;
+		m_pixel_remaining -= bytes;
+		m_pixel_request -= bytes;
+	}
+	else
+	{
+		u32 const layer = (type == fetch_type::MAP1) ? 0 : 1;
+		map_fetch &map = m_map_fetch[layer];
+		map.pending = false;
+		// Only map data affects subsequent addresses. The renderer samples
+		// colour and priority separately, including the attribute plane.
+		if (map.plane)
+		{
+			auto const dis = machine().disable_side_effects();
+			u32 const shift = (map.plane - 1) * 8;
+			map.entry = (map.entry & ~(0xffU << shift)) | (u32(m_video_read_cb(map.address)) << shift);
+		}
+
+		u8 const mode = (layer ? m_tilemap2_regs : m_tilemap1_regs)[TILEMAP_CTRL] & 7;
+		u8 const last = !mode ? 1 : ((mode == 4 || mode == 7) ? 3 : 2);
+		if (map.plane >= last)
+		{
+			// The zero filter sees retained high bytes in modes 5 and 6.
+			u32 const mask = !mode ? 0xff : ((mode < 4) ? 0xffff : 0xffffff);
+			map.valid = bool(map.entry & mask);
+			if (!map.valid)
+				advance_map(layer);
+		}
+		else
+		{
+			++map.plane;
+		}
+	}
+	update_fetches();
+}
+
+void superxavix_video_device::advance_map(u32 layer)
+{
+	map_fetch &map = m_map_fetch[layer];
+	bool const wide = BIT((layer ? m_tilemap2_regs : m_tilemap1_regs)[TILEMAP_FORMAT], 4);
+	// The extra column fetches the wrapped tile before changing row parity.
+	u8 const step = BIT(map.grid, 5) ? 32 : (wide ? 2 : 1);
+	map.grid = (map.grid + step) & (wide ? 0x7e : 0x7f);
+	map.plane = 4;
+	map.valid = false;
+}
+
+auto superxavix_video_device::map_coordinates(u32 layer, video_counters const &beam) const -> map_position
+{
+	u8 const *const regs = layer ? m_tilemap2_regs : m_tilemap1_regs;
+	int const width = BIT(regs[TILEMAP_FORMAT], 4) ? 16 : 8;
+	int const height = BIT(regs[TILEMAP_FORMAT], 5) ? 16 : 8;
+	int const column = beam.picture_x >> 6;
+	int const target = (beam.picture_y + (BIT(column, 4) ^ BIT(column, 5))) & 0x01ff;
+	bool const active = (target >= PICTURE_FIRST_ROW) && (target < PICTURE_END_ROW);
+	int const row = active ? target : PICTURE_END_ROW;
+	int const head = !active ? 0 : (BIT(column, 5) ? 16 : (column ^ 16));
+
+	// Only the low bit of the row is held in the grid. Compare its head
+	// with the display's half-line lookahead in a six-bit signed ring.
+	u8 const grid = m_map_fetch[layer].grid;
+	int const position = (BIT(grid, 6) << 5) | (BIT(grid, 5) ? 31 : (grid & 31));
+	int const limit = ((row & 1) << 5) | (head & ((width == 16) ? 30 : 31));
+	int const source_x = ((grid * 8 - regs[TILEMAP_SCROLL_X]) & 0x01ff) & -width;
+	int const source_y = (row - ((row ^ BIT(grid, 6)) & 1) + regs[TILEMAP_SCROLL_Y]) & (0x100 - height);
+	return {
+		.index = u16((source_y / height) * (TILEMAP_WRAP_WIDTH / width) + (source_x & 0xff) / width),
+		.x = u16((source_x + regs[TILEMAP_SCROLL_X]) & 0x01ff),
+		.y = u8((source_y - regs[TILEMAP_SCROLL_Y]) & 31),
+		.displacement = u8((position - limit) & 63)
+	};
+}
+
+void superxavix_video_device::request_map(u32 layer, video_counters const &beam)
+{
+	map_fetch &map = m_map_fetch[layer];
+	if (map.pending || map.valid)
+		return;
+	u8 const *const regs = layer ? m_tilemap2_regs : m_tilemap1_regs;
+	u8 const control = regs[TILEMAP_CTRL];
+	if (!(control & TILEMAP_ENABLE))
+		return;
+	map_position const pos = map_coordinates(layer, beam);
+	if (!BIT(pos.displacement, 5))
+		return;
+
+	// The attribute plane precedes the address bytes. Page zero is RAM.
+	if (map.plane == 4)
+		map.plane = (BIT(control, 3, 2) == 1) ? 0 : 1;
+	u8 const page = regs[map.plane ? u32(map.plane - 1) : u32(TILEMAP_PLANE_HIGH)];
+	map.address = ((u32(page) << 8) + pos.index) & 0x7fff;
+	map.pending = true;
+	m_fetch_request_cb(layer ? fetch_type::MAP2 : fetch_type::MAP1, false, map.address, 1);
+}
+
+void superxavix_video_device::scan_sprites(u64 now, video_counters const &beam, u32 &delay)
+{
+	// Sprite RAM has its own scanner. It advances one descriptor per clock
+	// and stops on a selected descriptor until the address generator takes it.
+	// Look ahead within the current column to skip unoccupied clocks.
+	if (m_scan_bytes)
+		return;
+	u64 const end = now + delay;
+	if (beam.picture_y < PICTURE_FIRST_ROW - 1 || beam.picture_y >= PICTURE_END_ROW)
+	{
+		if (m_scan_time < end)
+		{
+			m_scan_index += u8(end - m_scan_time);
+			m_scan_time = end;
+		}
+		return;
+	}
+
+	for (; m_scan_time < end; ++m_scan_time, ++m_scan_index)
+	{
+		int const distance = beam.picture_y - sprite_centre_y(m_scan_index);
+		if (distance < -9 || distance >= 8)
+			continue;
+		int const ahead = (((beam.picture_x + int(m_scan_time - now)) >> 3) + 4) & 0x01ff;
+		if (ahead >= TILEMAP_WRAP_WIDTH)
+			continue;
+
+		sprite_data const sprite = decode_sprite(m_scan_index);
+		if (sprite.x <= -sprite.tile.width || sprite.x >= TILEMAP_WRAP_WIDTH
+				|| sprite.y <= PICTURE_FIRST_ROW - sprite.tile.height || sprite.y >= PICTURE_END_ROW)
+			continue;
+		bool const next = (ahead >= 128) && (sprite.x < ahead - 128);
+		if (!next && (sprite.x < ahead || sprite.x >= ahead + 128))
+			continue;
+		int const y = beam.picture_y + (next ? 1 : 0);
+		int const row = y - sprite.y;
+		if (y < PICTURE_FIRST_ROW || y >= PICTURE_END_ROW || row < 0 || row >= sprite.tile.height)
+			continue;
+		if (m_scan_time > now)
+		{
+			delay = m_scan_time - now;
+			return;
+		}
+
+		m_scan_address = sprite.tile.address;
+		m_scan_x = sprite.x & 0x01ff;
+		m_scan_y = sprite.y & 31;
+		m_scan_bytes = sprite.tile.width * sprite.tile.bpp / 8;
+		m_scan_width = sprite.tile.width;
+		m_scan_height = sprite.tile.height;
+		m_scan_flip_y = sprite.tile.layout.flip_y;
+		++m_scan_index;
+		return;
+	}
+}
+
+void superxavix_video_device::select_strip(u64 now, video_counters const &beam, u32 layer)
+{
+	// The address generator takes three clocks and the row selector one.
+	// It can prepare a strip while the previous pixel request is in flight.
+	m_strip_ready = now + 4;
+	tile_data tile{};
+	int x, y;
+	if (layer == m_map_fetch.size())
+	{
+		tile.address = m_scan_address;
+		tile.width = m_scan_width;
+		tile.height = m_scan_height;
+		tile.bpp = m_scan_bytes * 8 / tile.width;
+		tile.layout.flip_y = m_scan_flip_y;
+		x = m_scan_x;
+		y = m_scan_y;
+		m_scan_bytes = 0;
+		m_scan_time = now + 1;
+	}
+	else
+	{
+		map_position const pos = map_coordinates(layer, beam);
+		x = pos.x;
+		y = pos.y;
+		u8 const *const regs = layer ? m_tilemap2_regs : m_tilemap1_regs;
+		u8 const format = regs[TILEMAP_FORMAT];
+		u8 const mode = regs[TILEMAP_CTRL] & 7;
+		u32 const mask = !mode ? 0xff : ((mode == 4 || mode == 7) ? 0xffffff : 0xffff);
+		u32 const entry = m_map_fetch[layer].entry & mask;
+		advance_map(layer);
+
+		tile.bpp = BIT(format, 1, 3) + 1;
+		tile.width = BIT(format, 4) ? 16 : 8;
+		tile.height = BIT(format, 5) ? 16 : 8;
+		tile.layout = decode_pixel_layout(BIT(format, 6, 2));
+		// Use the renderer's segment mapping. There is no separate inline header read.
+		tile.address = graphics_address(graphics_source::TILEMAP, mode, entry, tile.width * tile.height * tile.bpp / 8);
+	}
+
+	// The row selector uses the beam at the end of address conversion.
+	// A sprite held waiting for the converter can miss its original row.
+	video_counters target = beam;
+	advance_counters(counter_parameters(), target, 3);
+	bool const next = ((x + 128) & 0x01ff) < (((target.picture_x >> 3) + 96) & 0x01ff);
+	int const row = (target.picture_y + (next ? 1 : 0) - y) & 31;
+	if (row < tile.height)
+	{
+		m_strip_address = tile.row_address(row);
+		m_strip_bytes = tile.width * tile.bpp / 8;
+		m_strip_width = tile.width;
+	}
+}
+
+void superxavix_video_device::fetch_graphics(u64 now, video_counters const &beam, u32 &delay)
+{
+	// Returned bytes feed an eight-byte buffer. Track when the decoder
+	// takes each byte of this strip, without scheduling individual pixels.
+	// A byte fetch and a pixel output use separate decoder clocks.
+	while (m_pixel_returned < m_pixel_bytes - m_pixel_remaining)
+	{
+		u32 const index = m_pixel_returned++;
+		m_decoder_clock = std::max(m_decoder_clock, now + 1);
+		m_decoder_reads[index] = m_decoder_clock;
+		u32 const pixels = ((index + 1) * 8) / m_pixel_bpp - (index * 8) / m_pixel_bpp;
+		// The display holds an occupied output register once per picture pixel.
+		u32 const phase = (beam.picture_x + m_decoder_clock - now) & 0x0fff;
+		u32 const hold = ((3 - phase) & 7) + 1;
+		m_decoder_clock += 1 + pixels + (!BIT(phase, 11) && hold > 1 && hold <= pixels);
+	}
+
+	if (m_strip_bytes && !m_pixel_remaining)
+	{
+		// Parameters stay occupied until the decoder takes the last byte.
+		u64 const ready = m_pixel_returned ? std::max(m_strip_ready, m_decoder_reads[m_pixel_returned - 1] + 1) : m_strip_ready;
+		if (ready <= now)
+		{
+			m_pixel_address = m_strip_address;
+			m_pixel_bytes = m_pixel_remaining = std::exchange(m_strip_bytes, 0);
+			m_pixel_returned = 0;
+			m_pixel_bpp = m_pixel_bytes * 8 / m_strip_width;
+		}
+		else
+		{
+			delay = std::min<u64>(delay, ready - now);
+		}
+	}
+
+	scan_sprites(now, beam, delay);
+	if (!m_strip_bytes && now >= m_strip_ready)
+	{
+		// Each text producer can preempt the one ahead of it when its
+		// grid is falling behind. Otherwise sprites precede map 2 and map 1.
+		u32 selected = m_map_fetch.size();
+		bool valid = bool(m_scan_bytes);
+		for (u32 i = m_map_fetch.size(); i-- > 0; )
+		{
+			if (!m_map_fetch[i].valid)
+				continue;
+			u8 const distance = map_coordinates(i, beam).displacement;
+			if (!valid || (distance >= 32 && distance < 56))
+			{
+				selected = i;
+				valid = true;
+			}
+		}
+		if (valid)
+		{
+			select_strip(now, beam, selected);
+			if (selected == m_map_fetch.size())
+				scan_sprites(now, beam, delay);
+		}
+	}
+	if (now < m_strip_ready && (!m_strip_bytes || !m_pixel_remaining))
+		delay = std::min<u64>(delay, m_strip_ready - now);
+
+	for (u32 i = 0; i < m_map_fetch.size(); ++i)
+		request_map(i, beam);
+	if (m_pixel_remaining && !m_pixel_request)
+	{
+		// Pixel addresses use the CPU's low-bus aliases. An external
+		// request cannot cross an eight-byte boundary of the fetch buffer.
+		u32 const bytes = std::min<u32>(m_pixel_remaining, 8 - (m_pixel_address & 7));
+		u32 queued = 0;
+		while (queued < m_pixel_returned && m_decoder_reads[m_pixel_returned - queued - 1] > now)
+			++queued;
+		// The capacity comparison uses four-bit arithmetic even for 8+8.
+		if (((queued + bytes) & 15) > 8)
+		{
+			u64 const ready = m_decoder_reads[m_pixel_returned + bytes - 9];
+			delay = std::min<u64>(delay, ready - now);
+			return;
+		}
+		bool const external = BIT(m_pixel_address, 23) || BIT(m_pixel_address, 15);
+		m_pixel_request = external ? bytes : 1;
+		m_fetch_request_cb(fetch_type::PIXEL, external, m_pixel_address, m_pixel_request);
+	}
+}
+
+void superxavix_video_device::advance_bitmap_pixels(u64 now)
+{
+	// Advance whole spans of the horizontal gate between pixel strobes.
+	// The read pointer follows the horizontal gate even on blank lines.
+	u32 const period = BIT(m_bitmap_params[BITMAP_RESOLUTION], 4, 4) + 1;
+	u32 const bpp = BIT(m_bitmap_params[BITMAP_CTRL], 1, 3) + 1;
+	u32 const left = get_u16le(&m_bitmap_params[BITMAP_LEFT]);
+	u32 const right = get_u16le(&m_bitmap_params[BITMAP_RIGHT]);
+	while (m_bitmap_pixel_clock <= now)
+	{
+		u32 const limit = m_bitmap_horizontal_gate ? right : left;
+		u32 const pixels = std::min<u64>(1 + (now - m_bitmap_pixel_clock) / period, 1 + ((limit - m_bitmap_x) & 0x03ff));
+		if (m_bitmap_horizontal_gate)
+			m_bitmap_bits += pixels * bpp;
+		m_bitmap_pixel_clock += pixels * period;
+		m_bitmap_x = (m_bitmap_x + pixels) & 0x03ff;
+		u32 const last = (m_bitmap_x - 1) & 0x03ff;
+		if (last == right)
+			m_bitmap_horizontal_gate = false;
+		else if (last == left)
+			m_bitmap_horizontal_gate = true;
+	}
+}
+
+void superxavix_video_device::fetch_bitmap(u64 now, video_counters const &beam, u32 &delay)
+{
+	advance_bitmap_pixels(now);
+	u8 const resolution = m_bitmap_params[BITMAP_RESOLUTION];
+	u32 const period = BIT(resolution, 4, 4) + 1;
+	u32 const restart = BIT(resolution, 0, 4);
+	u32 const horizontal = beam.horizontal >> 1;
+	if (horizontal < restart)
+		delay = std::min(delay, restart - horizontal);
+	else if ((horizontal == restart) && (now != m_bitmap_restart))
+	{
+		m_bitmap_restart = now;
+		m_bitmap_pixel_clock = now + period;
+		m_bitmap_x = m_bitmap_bits = 0;
+		m_fetch_column = get_u16le(&m_bitmap_params[BITMAP_ADDRESS_LEFT]);
+		advance_bitmap_row((beam.vertical >> 1) == 20, m_fetch_position, m_fetch_row);
+	}
+
+	u8 const mode = m_bitmap_params[BITMAP_CTRL];
+	if (!BIT(mode, 0) || !m_fetch_row.enabled || m_bitmap_request
+			|| m_fetch_column < get_u16le(&m_bitmap_params[BITMAP_ADDRESS_LEFT])
+			|| m_fetch_column >= get_u16le(&m_bitmap_params[BITMAP_ADDRESS_RIGHT]))
+		return;
+
+	// The sixteen-byte ring has five-bit pointers. Refill when no more
+	// than eight bytes are queued, even before horizontal display starts.
+	u32 const fill = (m_fetch_column - (m_bitmap_bits >> 3)) & 31;
+	if (fill <= 8)
+	{
+		u32 const base = u32(get_u16le(&m_bitmap_params[BITMAP_BASE])) << 11;
+		u32 const address = (base + m_fetch_row.offset + m_fetch_column) & 0x07ffffff;
+		bool const external = address >= 0x8000;
+		m_bitmap_request = external ? 8 : 1;
+		m_fetch_request_cb(fetch_type::BITMAP, external, address, m_bitmap_request);
+	}
+	else
+	{
+		u32 const left = get_u16le(&m_bitmap_params[BITMAP_LEFT]);
+		u32 const wait = m_bitmap_horizontal_gate ? 0 : ((left - m_bitmap_x) & 0x03ff) + 1;
+		u32 const bits = (fill - 8) * 8 - (m_bitmap_bits & 7);
+		u32 const pixels = (bits - 1) / (BIT(mode, 1, 3) + 1);
+		delay = std::min<u64>(delay, m_bitmap_pixel_clock - now + (wait + pixels) * period);
+	}
+}
+
+//-------------------------------------------------
 //  Picture Timing and Interrupt Scheduling
 //-------------------------------------------------
 
@@ -474,6 +889,7 @@ void superxavix_video_device::video_position_regs_w(offs_t offset, u8 data)
 	sync_video_counters();
 	m_video_position_regs[offset] = data;
 	schedule_picture_irqs();
+	schedule_fetches();
 }
 
 //-------------------------------------------------

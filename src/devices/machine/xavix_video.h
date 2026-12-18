@@ -196,6 +196,29 @@ protected:
 		int pixel_width;
 	};
 
+	struct tile_data
+	{
+		offs_t address;
+		int bpp;
+		int width;
+		int height;
+		int palette;
+		int priority;
+		pixel_layout layout;
+
+		offs_t row_address(int line) const;
+		u32 external_bytes(int line, int x, bool wrap, fetch_addresses &graphics) const;
+	};
+
+	struct sprite_data
+	{
+		tile_data tile;
+		int x;
+		int y;
+	};
+
+	enum class graphics_source { SPRITE, TILEMAP };
+
 	class packed_reader
 	{
 	public:
@@ -235,12 +258,18 @@ protected:
 	u32 classic_segment_base(u32 segment) const;
 	virtual u32 graphics_segment_base(u32 segment) const;
 	virtual u32 extended_graphics_segment_base(u32 segment) const;
+	u32 graphics_address(graphics_source source, u8 mode, u32 entry, u32 tile_bytes) const;
+	virtual void spriteram_w(offs_t offset, u8 data);
+	int sprite_centre_y(int i) const;
+	sprite_data decode_sprite(int i) const;
 	void decode_graphics(memory_region *extra_region = nullptr) ATTR_COLD;
 	virtual void mix_bitmap_layer(screen_device &screen, const rectangle &cliprect) { }
 	virtual u8 video_status_r();
 	void update_video_irq_source();
 	virtual void schedule_raster_irq();
 	void schedule_arena_irq();
+	static u32 counter_interval(counter_config const &config, video_counters const &counters);
+	static void advance_counters(counter_config const &config, video_counters &counters, u64 ticks);
 	void sync_video_counters();
 	virtual counter_config counter_parameters() const;
 	virtual void reset_video_timing();
@@ -315,33 +344,9 @@ private:
 			{ 0x7f, 0x7f, 0x7f, 0xfe, 0xff, 0xff, 0xff, 0x9f };
 	static const std::array<std::array<double, 2>, 48> HUE_IQ;
 
-	struct tile_data
-	{
-		offs_t address;
-		int bpp;
-		int width;
-		int height;
-		int palette;
-		int priority;
-		pixel_layout layout;
-
-		offs_t row_address(int line) const;
-		u32 external_bytes(int line, int x, bool wrap, fetch_addresses &graphics) const;
-	};
-
-	struct sprite_data
-	{
-		tile_data tile;
-		int x;
-		int y;
-	};
-
-	enum class graphics_source { SPRITE, TILEMAP };
-
 	template <palette_plane Plane> void graphics_palram_w(offs_t offset, u8 data);
 	u8 spriteram_r(offs_t offset);
 	void spriteram_cpu_w(offs_t offset, u8 data);
-	void spriteram_w(offs_t offset, u8 data);
 	static rgb_t pen_color(u16 palette_data);
 	rectangle arena_effect_area() const;
 	u16 apply_color_effect(u16 data, u8 noise) const;
@@ -369,8 +374,6 @@ private:
 	u8 arena_ctrl_r();
 	void arena_ctrl_w(u8 data);
 	TIMER_CALLBACK_MEMBER(arena_irq_gen);
-	static u32 counter_interval(counter_config const &config, video_counters const &counters);
-	static void advance_counters(counter_config const &config, video_counters &counters, u64 ticks);
 	u32 arena_interval(counter_config const &config, video_counters const &counters, arena_state const &arena) const;
 	bool advance_arena(counter_config const &config, video_counters &counters, arena_state &arena, u64 ticks) const;
 	TIMER_CALLBACK_MEMBER(counter_field_start);
@@ -382,10 +385,7 @@ private:
 	void pixel_decoder_ctrl_w(u8 data);
 	template <typename Visitor> u32 for_each_tile(int layer, int first, int last, Visitor &&visit) const;
 	void draw_tilemap(const rectangle &cliprect, int layer);
-	u32 graphics_address(graphics_source source, u8 mode, u32 entry, u32 tile_bytes) const;
 	void decode_inline_header(tile_data &tile);
-	int sprite_centre_y(int i) const;
-	sprite_data decode_sprite(int i) const;
 	void draw_sprites(const rectangle &cliprect);
 	void draw_tile_line(const rectangle &cliprect, const tile_data &tile, int xpos, int ypos, int line, int xoffset);
 
@@ -411,11 +411,15 @@ protected:
 class superxavix_video_device : public xavix_video_device
 {
 public:
+	enum class fetch_type : u8 { BITMAP, PIXEL, MAP1, MAP2 };
+
 	superxavix_video_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock);
 	static void configure_screen(screen_device &screen, u32 master_clock, video_standard standard) ATTR_COLD;
 	void decode_cartridge_graphics(memory_region &region) { decode_graphics(&region); }
 	template <typename... T> void set_graphics_read_callback(T &&... args) { m_graphics_read_cb.set(std::forward<T>(args)...); }
 	template <typename... T> void set_bitmap_read_callback(T &&... args) { m_bitmap_read_cb.set(std::forward<T>(args)...); }
+	template <typename... T> void set_fetch_request_callback(T &&... args) { m_fetch_request_cb.set(std::forward<T>(args)...); }
+	void fetch_complete(fetch_type type, u8 bytes);
 
 	virtual void map(address_map &map) override ATTR_COLD;
 	virtual u32 screen_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect) override;
@@ -465,6 +469,24 @@ private:
 	{
 		u8 index = 0;
 		u16 color_latch = 0;
+	};
+
+	struct map_position
+	{
+		u16 index;
+		u16 x;
+		u8 y;
+		u8 displacement;
+	};
+
+	struct map_fetch
+	{
+		u32 entry = 0;
+		u16 address = 0;
+		u8 grid = 0;
+		u8 plane = 4; // 0 = attributes, 1-3 = address bytes, 4 = start of entry
+		bool pending = false;
+		bool valid = false;
 	};
 
 	struct bitmap_row
@@ -522,9 +544,23 @@ private:
 	void apply_video_timing();
 	TIMER_CALLBACK_MEMBER(picture_nmi);
 	TIMER_CALLBACK_MEMBER(video_field_start);
+	virtual void spriteram_w(offs_t offset, u8 data) override;
 	void bitmap_params_w(offs_t offset, u8 data);
 	void update_bitmap_rows(int scanline);
-	void advance_bitmap_row(int scanline, u16 &position, bitmap_row &row) const;
+	void advance_bitmap_row(bool reference, u16 &position, bitmap_row &row) const;
+
+	TIMER_CALLBACK_MEMBER(fetch_tick);
+	void update_fetches();
+	void schedule_fetches();
+	void advance_bitmap_pixels(u64 now);
+	void fetch_bitmap(u64 now, video_counters const &beam, u32 &delay);
+	void scan_sprites(u64 now, video_counters const &beam, u32 &delay);
+	void fetch_graphics(u64 now, video_counters const &beam, u32 &delay);
+	void advance_map(u32 layer);
+	map_position map_coordinates(u32 layer, video_counters const &beam) const;
+	void request_map(u32 layer, video_counters const &beam);
+	void select_strip(u64 now, video_counters const &beam, u32 layer);
+
 	bool horizontal_reload_in_blanking(counter_config const &config) const;
 	int output_sample_phase_clocks() const;
 	void video_position_regs_w(offs_t offset, u8 data);
@@ -537,12 +573,47 @@ private:
 
 	device_delegate<u8 (u32)> m_graphics_read_cb;
 	device_delegate<u8 (u32)> m_bitmap_read_cb;
+	device_delegate<void (fetch_type type, bool external, u32 address, u8 bytes)> m_fetch_request_cb;
 	required_shared_ptr<u8> m_extended_segment_regs;
 	required_shared_ptr<u8> m_video_timing_regs;
 	required_shared_ptr<u8> m_video_position_regs;
 	required_shared_ptr<u8> m_bitmap_palram_sh;
 	required_shared_ptr<u8> m_bitmap_palram_l;
 	required_shared_ptr<u8> m_bitmap_params;
+
+	emu_timer *m_fetch_timer;
+	std::array<map_fetch, 2> m_map_fetch;
+	u64 m_scan_time;
+	u8 m_scan_index;
+	u32 m_scan_address;
+	u16 m_scan_x;
+	u8 m_scan_y;
+	u8 m_scan_bytes;
+	u8 m_scan_width;
+	u8 m_scan_height;
+	bool m_scan_flip_y;
+	u64 m_strip_ready;
+	u32 m_strip_address;
+	u8 m_strip_bytes;
+	u8 m_strip_width;
+	u64 m_decoder_clock;
+	std::array<u64, 16> m_decoder_reads;
+	u8 m_pixel_bytes;
+	u8 m_pixel_returned;
+	u8 m_pixel_bpp;
+	u32 m_pixel_address;
+	u8 m_pixel_remaining;
+	u8 m_pixel_request;
+
+	bitmap_row m_fetch_row;
+	u16 m_fetch_position;
+	u16 m_fetch_column;
+	u64 m_bitmap_pixel_clock;
+	u64 m_bitmap_restart;
+	u16 m_bitmap_x;
+	u8 m_bitmap_bits;
+	bool m_bitmap_horizontal_gate;
+	u8 m_bitmap_request;
 
 	std::array<palette_port_state, 2> m_palette_ports;
 	u8 m_bitmap_palette_read_latch;

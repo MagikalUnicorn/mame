@@ -34,6 +34,7 @@ public:
 	u32 cpu_grant(bool instruction, bool write, u32 clocks, u32 first);
 	u32 cpu_burst_clocks(u32 sequential, u32 first, u32 &data_clocks);
 	void sound_request(bool envelope, bool external, u32 address);
+	void video_request(superxavix_video_device::fetch_type type, bool external, u32 address, u8 bytes);
 	void dma_request();
 	void sprite_request();
 
@@ -60,7 +61,11 @@ private:
 	{
 		WAVE = 0x001,
 		ENVELOPE = 0x002,
+		BITMAP = 0x004,
+		PIXEL = 0x008,
 		SPRITE = 0x020,
+		MAP1 = 0x040,
+		MAP2 = 0x080,
 		DMA = 0x200,
 		CPU_DATA = 0x400,
 		CPU_INSTRUCTION = 0x800
@@ -68,6 +73,7 @@ private:
 
 	// Sound, video, plotter, DMA, data and instructions. Sprite and tile map
 	// readers use only the internal bus.
+	static constexpr std::array<u16, 4> VIDEO_CLIENTS = { BITMAP, PIXEL, MAP1, MAP2 };
 	static constexpr u16 INTERNAL_PRIORITY[4] = { 0, 0x1fc, DMA, CPU_DATA | CPU_INSTRUCTION };
 	static constexpr u16 EXTERNAL_PRIORITY[4] = { 0, 0x01c, 0x100 | DMA, CPU_DATA | CPU_INSTRUCTION };
 
@@ -94,7 +100,8 @@ private:
 	u8 steal_cycle(u64 cycle);
 	void complete_transfer(external_transfer &transfer, u64 cycle);
 	void service_external(u64 cycle);
-	void complete_request(u16 client);
+	void request(u16 client, bool external, u32 address, u8 bytes);
+	void complete_request(u16 client, u8 count);
 	void schedule_bus();
 	void advance_internal_slot() { m_internal_arbiter_slot = (m_internal_arbiter_slot + 1) & 0x0f; }
 	bool dma_pending() const;
@@ -137,7 +144,8 @@ private:
 	u16 m_external_pending;
 	u16 m_internal_blocked;
 	u64 m_external_last;
-	std::array<u32, 2> m_request_address;
+	std::array<u32, 4> m_request_address;
+	std::array<u8, 4> m_request_bytes;
 	external_transfer m_burst;
 	external_transfer m_steal;
 

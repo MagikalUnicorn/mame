@@ -9,7 +9,7 @@
     Original XaviX timing is inferred from transfer counts on hardware.
     Graphics and sound contention is estimated from scanline demand and
     the spacing of external reads. Super XaviX arbitrates CPU accesses,
-    sprite reads, sound and buffered DMA transfers on independent buses.
+    sound, display fetches and buffered DMA on independent buses.
     XaviX2000 implements priority register readback only.
 
 ***************************************************************************/
@@ -115,6 +115,7 @@ void xavix_bus_device::device_start()
 		save_item(NAME(m_internal_blocked));
 		save_item(NAME(m_external_last));
 		save_item(NAME(m_request_address));
+		save_item(NAME(m_request_bytes));
 		save_item(NAME(m_burst.ready));
 		save_item(NAME(m_burst.address));
 		save_item(NAME(m_burst.client));
@@ -188,6 +189,7 @@ void xavix_bus_device::device_reset()
 		m_internal_blocked = 0;
 		m_external_last = 0;
 		m_request_address.fill(0);
+		m_request_bytes.fill(0);
 		m_burst = {};
 		m_steal = {};
 	}
@@ -348,17 +350,56 @@ void xavix_bus_device::sprite_request()
 
 void xavix_bus_device::sound_request(bool envelope, bool external, u32 address)
 {
-	u16 const client = envelope ? ENVELOPE : WAVE;
-	m_request_address[std::countr_zero(client)] = address;
-	(external ? m_external_pending : m_internal_pending) |= client;
+	request(envelope ? ENVELOPE : WAVE, external, address, 1);
+}
+
+void xavix_bus_device::video_request(superxavix_video_device::fetch_type type, bool external, u32 address, u8 bytes)
+{
+	request(VIDEO_CLIENTS[u8(type)], external, address, bytes);
+}
+
+void xavix_bus_device::request(u16 client, bool external, u32 address, u8 bytes)
+{
+	assert(!((m_internal_pending | m_external_pending) & client));
+	if (external)
+	{
+		u32 const index = std::countr_zero(client);
+		assert(index < m_request_address.size());
+		m_request_address[index] = address;
+		m_request_bytes[index] = bytes;
+		m_external_pending |= client;
+	}
+	else
+	{
+		assert(bytes == 1);
+		m_internal_pending |= client;
+	}
 	schedule_bus();
 }
 
-void xavix_bus_device::complete_request(u16 client)
+void xavix_bus_device::complete_request(u16 client, u8 count)
 {
-	m_internal_pending &= ~client;
-	m_external_pending &= ~client;
-	m_sound->grant(client == ENVELOPE);
+	if (m_external_pending & client)
+	{
+		// A display request may receive just one transfer while a
+		// different client has a read burst in progress.
+		u32 const index = std::countr_zero(client);
+		m_request_address[index] += count;
+		m_request_bytes[index] -= count;
+		if (!m_request_bytes[index])
+			m_external_pending &= ~client;
+	}
+	else
+		m_internal_pending &= ~client;
+
+	if (client & (WAVE | ENVELOPE))
+		m_sound->grant(client == ENVELOPE);
+	else
+	{
+		auto const entry = std::ranges::find(VIDEO_CLIENTS, client);
+		assert(entry != VIDEO_CLIENTS.end());
+		downcast<superxavix_video_device &>(*m_video).fetch_complete(superxavix_video_device::fetch_type(entry - VIDEO_CLIENTS.begin()), count);
+	}
 }
 
 u8 xavix_bus_device::access_clocks(u8 control)
@@ -388,8 +429,9 @@ void xavix_bus_device::begin_transfer(external_transfer &transfer, u16 client, u
 	}
 	else
 	{
-		transfer.address = m_request_address[std::countr_zero(client)];
-		transfer.remaining = 1;
+		u32 const index = std::countr_zero(client);
+		transfer.address = m_request_address[index];
+		transfer.remaining = m_request_bytes[index];
 	}
 	u32 const region = BIT(transfer.address, 21, 2);
 	transfer.control = m_memory_control_cb(region < 2 ? 0 : region - 1);
@@ -423,9 +465,12 @@ void xavix_bus_device::complete_transfer(external_transfer &transfer, u64 cycle)
 		m_dma->accept_read(transfer.address, lanes);
 	}
 	else
-		complete_request(transfer.client);
+		complete_request(transfer.client, std::min(transfer.remaining, count));
 
-	if (&transfer == &m_steal || transfer.remaining <= lanes || (transfer.client == DMA && !m_dma->active()))
+	// DMA checks both enabled lanes for termination, even on an odd
+	// source. Display bursts count only bytes from the requested address.
+	bool const done = transfer.client == DMA ? (transfer.remaining <= lanes || !m_dma->active()) : (transfer.remaining <= count);
+	if (&transfer == &m_steal || done)
 	{
 		transfer.client = 0;
 		if (&transfer == &m_burst && BIT(m_external_arbiter_ctrl, 1))
@@ -490,7 +535,7 @@ TIMER_CALLBACK_MEMBER(xavix_bus_device::super_bus_tick)
 					m_read_ready = cycle + 3;
 				break;
 			default:
-				complete_request(client);
+				complete_request(client, 1);
 				break;
 			}
 		}
