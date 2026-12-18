@@ -11,6 +11,7 @@
 
 #include <array>
 
+class superxavix_plotter_device;
 class xavix_dma_device;
 class xavix_sound_device;
 
@@ -30,6 +31,8 @@ public:
 	void map(address_map &map) ATTR_COLD;
 
 	// Super XaviX bus clients
+	void set_plotter(required_device<superxavix_plotter_device> const &plotter) ATTR_COLD;
+	void schedule_bus();
 	auto memory_control_callback() { return m_memory_control_cb.bind(); }
 	u32 cpu_grant(bool instruction, bool write, u32 clocks, u32 first);
 	u32 cpu_burst_clocks(u32 sequential, u32 first, u32 &data_clocks);
@@ -66,6 +69,7 @@ private:
 		SPRITE = 0x020,
 		MAP1 = 0x040,
 		MAP2 = 0x080,
+		PLOTTER = 0x100,
 		DMA = 0x200,
 		CPU_DATA = 0x400,
 		CPU_INSTRUCTION = 0x800
@@ -75,7 +79,7 @@ private:
 	// readers use only the internal bus.
 	static constexpr std::array<u16, 4> VIDEO_CLIENTS = { BITMAP, PIXEL, MAP1, MAP2 };
 	static constexpr u16 INTERNAL_PRIORITY[4] = { 0, 0x1fc, DMA, CPU_DATA | CPU_INSTRUCTION };
-	static constexpr u16 EXTERNAL_PRIORITY[4] = { 0, 0x01c, 0x100 | DMA, CPU_DATA | CPU_INSTRUCTION };
+	static constexpr u16 EXTERNAL_PRIORITY[4] = { 0, 0x01c, PLOTTER | DMA, CPU_DATA | CPU_INSTRUCTION };
 
 	static u16 select_request(u16 requests, u8 mode, bool external);
 	u8 internal_priority(u64 cycle) const;
@@ -102,7 +106,6 @@ private:
 	void service_external(u64 cycle);
 	void request(u16 client, bool external, u32 address, u8 bytes);
 	void complete_request(u16 client, u8 count);
-	void schedule_bus();
 	void advance_internal_slot() { m_internal_arbiter_slot = (m_internal_arbiter_slot + 1) & 0x0f; }
 	bool dma_pending() const;
 	u8 arbitrate_dma(u8 read_clocks, u8 phase, bool cpu_first);
@@ -122,6 +125,7 @@ private:
 	required_device<xavix_video_device> m_video;
 	required_device<xavix_sound_device> m_sound;
 	required_device<xavix_dma_device> m_dma;
+	optional_device<superxavix_plotter_device> m_plotter;
 	devcb_read8 m_cpu_phase_cb;
 	devcb_read8 m_external_read_clocks_cb;
 	devcb_read8 m_graphics_read_cb;

@@ -9,7 +9,7 @@
     Original XaviX timing is inferred from transfer counts on hardware.
     Graphics and sound contention is estimated from scanline demand and
     the spacing of external reads. Super XaviX arbitrates CPU accesses,
-    sound, display fetches and buffered DMA on independent buses.
+    sound, display fetches, the plotter and buffered DMA on independent buses.
     XaviX2000 implements priority register readback only.
 
 ***************************************************************************/
@@ -18,6 +18,7 @@
 #include "xavix_bus.h"
 
 #include "xavix_dma.h"
+#include "xavix_plotter.h"
 #include "xavix_sound.h"
 
 #include "cpu/m6502/xavix.h"
@@ -37,6 +38,7 @@ xavix_bus_device::xavix_bus_device(const machine_config &mconfig, const char *ta
 	, m_video(*this, finder_base::DUMMY_TAG)
 	, m_sound(*this, finder_base::DUMMY_TAG)
 	, m_dma(*this, finder_base::DUMMY_TAG)
+	, m_plotter(*this, finder_base::DUMMY_TAG)
 	, m_cpu_phase_cb(*this, 0)
 	, m_external_read_clocks_cb(*this, 0)
 	, m_graphics_read_cb(*this, 0xff)
@@ -62,6 +64,11 @@ void xavix_bus_device::set_clients(
 	m_video.set_tag(video);
 	m_sound.set_tag(sound);
 	m_dma.set_tag(dma);
+}
+
+void xavix_bus_device::set_plotter(required_device<superxavix_plotter_device> const &plotter)
+{
+	m_plotter.set_tag(plotter);
 }
 
 void xavix_bus_device::device_start()
@@ -230,7 +237,8 @@ u64 xavix_bus_device::current_clock() const
 u16 xavix_bus_device::internal_requests(u64 cycle) const
 {
 	u16 const blocked = cycle == m_internal_last + 1 ? m_internal_blocked : 0;
-	return (m_internal_pending & ~blocked)
+	u16 const plotter = (m_plotter->requested() && m_plotter->request_address() < 0x8000) ? PLOTTER : 0;
+	return ((m_internal_pending | plotter) & ~blocked)
 			| ((m_video->sprite_dma_active() && cycle >= m_sprite_ready) ? SPRITE : 0)
 			| ((m_dma->write_requested() && cycle >= m_write_ready) ? DMA : 0);
 }
@@ -238,7 +246,8 @@ u16 xavix_bus_device::internal_requests(u64 cycle) const
 u16 xavix_bus_device::external_requests(u64 cycle) const
 {
 	u16 const dma = (m_dma->read_requested() && cycle >= m_read_ready) ? DMA : 0;
-	return (m_external_pending | dma) & ~m_burst.client;
+	u16 const plotter = (m_plotter->requested() && m_plotter->request_address() >= 0x8000) ? PLOTTER : 0;
+	return (m_external_pending | dma | plotter) & ~m_burst.client;
 }
 
 u32 xavix_bus_device::cpu_grant(bool instruction, bool write, u32 clocks, u32 first)
@@ -315,14 +324,16 @@ void xavix_bus_device::schedule_bus()
 	// Wake for a newly competing internal request or the next external
 	// response. The two buses can make progress on the same clock.
 	u64 delay = 1;
-	if (!m_internal_pending && !m_video->sprite_dma_active() && !m_dma->write_requested())
+	bool const plotter = m_plotter->requested();
+	if (!m_internal_pending && !m_video->sprite_dma_active() && !m_dma->write_requested()
+			&& !(plotter && m_plotter->request_address() < 0x8000))
 	{
 		u64 next;
 		if (m_steal.client)
 			next = m_steal.ready;
 		else if (m_burst.client)
 			next = m_burst.ready;
-		else if ((m_external_pending || m_dma->read_requested()) && !BIT(m_external_arbiter_ctrl, 1))
+		else if ((m_external_pending || m_dma->read_requested() || plotter) && !BIT(m_external_arbiter_ctrl, 1))
 			next = std::max(m_release_end, m_external_cpu);
 		else
 			return;
@@ -427,6 +438,18 @@ void xavix_bus_device::begin_transfer(external_transfer &transfer, u16 client, u
 		transfer.address = m_dma->source_address();
 		transfer.remaining = m_dma->burst_length();
 	}
+	else if (client == PLOTTER)
+	{
+		m_plotter->begin_access();
+		transfer.address = m_plotter->request_address();
+		transfer.remaining = m_plotter->request_bytes();
+		if (m_plotter->write_requested())
+		{
+			// Both bytes are latched on one write grant.
+			m_external_last = cycle;
+			m_external_arbiter_slot = (m_external_arbiter_slot + 1) & 7;
+		}
+	}
 	else
 	{
 		u32 const index = std::countr_zero(client);
@@ -442,7 +465,8 @@ u8 xavix_bus_device::steal_cycle(u64 cycle)
 {
 	// A pending sound read opens one transfer between successive reads
 	// of a burst. The current priority slot still selects the winner.
-	u16 const requests = external_requests(cycle);
+	// A plotter write needs its own write grant.
+	u16 const requests = external_requests(cycle) & ~(m_plotter->write_requested() ? PLOTTER : 0);
 	if (!(requests & (WAVE | ENVELOPE)) || m_steal.client)
 		return 0;
 	u8 const slot = (m_external_arbiter_slot - 1) & 7;
@@ -453,12 +477,18 @@ u8 xavix_bus_device::steal_cycle(u64 cycle)
 
 void xavix_bus_device::complete_transfer(external_transfer &transfer, u64 cycle)
 {
-	bool const word = BIT(transfer.control, 0);
+	bool const write = transfer.client == PLOTTER && m_plotter->write_requested();
+	bool const word = !write && BIT(transfer.control, 0);
 	u8 const lanes = word ? 2 : 1;
 	u8 const count = word ? 2 - BIT(transfer.address, 0) : 1;
-	m_external_last = std::max(m_external_last, cycle);
-	m_external_arbiter_slot = (m_external_arbiter_slot + 1) & 7;
-	if (transfer.client == DMA)
+	if (!write)
+	{
+		m_external_last = std::max(m_external_last, cycle);
+		m_external_arbiter_slot = (m_external_arbiter_slot + 1) & 7;
+	}
+	if (transfer.client == PLOTTER)
+		m_plotter->accept(std::min(transfer.remaining, count));
+	else if (transfer.client == DMA)
 	{
 		if (!m_dma->write_requested())
 			m_write_ready = cycle + 2;
@@ -479,9 +509,9 @@ void xavix_bus_device::complete_transfer(external_transfer &transfer, u64 cycle)
 	else
 	{
 		u32 const next = transfer.address + count;
-		u8 const stolen = steal_cycle(cycle);
-		// A stolen transfer breaks page mode. Resume with a full access.
-		transfer.ready = cycle + (stolen
+		u8 const stolen = write ? 0 : steal_cycle(cycle);
+		// Only uninterrupted reads can use page timing.
+		transfer.ready = cycle + ((write || stolen)
 				? stolen + access_clocks(transfer.control)
 				: next_clocks(transfer.control, transfer.address, next));
 		transfer.address = next;
@@ -527,6 +557,9 @@ TIMER_CALLBACK_MEMBER(xavix_bus_device::super_bus_tick)
 			case SPRITE:
 				m_video->accept_sprite_read();
 				m_sprite_ready = cycle + 2;
+				break;
+			case PLOTTER:
+				m_plotter->accept(1);
 				break;
 			case DMA:
 				m_dma->accept_write();

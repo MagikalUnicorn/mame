@@ -235,6 +235,10 @@ void superxavix_soc_device::device_add_mconfig(machine_config &config)
 
 	SUPERXAVIX_PIO(config, m_pio);
 	SUPERXAVIX_PLOTTER(config, m_plotter);
+	m_plotter->internal_read_callback().set([this] (offs_t address) { return m_maincpu->space(xavix_device::AS_LOW_BUS).read_byte(address); });
+	m_plotter->internal_write_callback().set([this] (offs_t address, u8 data) { m_maincpu->space(xavix_device::AS_LOW_BUS).write_byte(address, data); });
+	m_plotter->set_bus_request_callback(m_bus, FUNC(xavix_bus_device::schedule_bus));
+	m_bus->set_plotter(m_plotter);
 	m_pio->legacy_input_callback().set(m_io, FUNC(xavix_io_device::external_input_r));
 	m_pio->legacy_output_callback().set(m_io, FUNC(xavix_io_device::external_output_w));
 	cpu.memory_control_callback().set(FUNC(superxavix_soc_device::cpu_memory_control_r));
