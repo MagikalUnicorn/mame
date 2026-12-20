@@ -214,7 +214,6 @@ void xavix_bus_device::device_reset()
 		m_internal_phase = 0;
 		m_external_phase = 0;
 		m_row_bytes = 0;
-		m_external_idle = COLUMN_CLOCKS;
 		m_cpu_wait_clocks = 0;
 		m_first_dma_byte = false;
 		m_low_dma_irq_clocks = xavix_device::CLOCK_DIVIDER;
@@ -222,6 +221,7 @@ void xavix_bus_device::device_reset()
 		m_sprite_dma_requested = false;
 		screen_device &screen = m_video->screen();
 		m_line_clocks = xavix_soc_device::rounded_master_clocks(*this, screen.scan_period());
+		m_external_idle = m_line_clocks;
 		m_scanline_timer->adjust(screen.time_until_pos((screen.vpos() + 1) % screen.height()), 0, screen.scan_period());
 	}
 	else if (m_generation == xavix_generation::SUPER_XAVIX)
@@ -777,25 +777,28 @@ u32 xavix_bus_device::dma_grant(u8 access_clocks, u8 launch)
 {
 	if (m_line_sound_reads)
 		m_sound->synchronize();
-	u64 const issue = current_clock() + launch;
+	u64 const now = current_clock();
+	u64 const issue = now + launch;
 	u64 grant = std::max(issue, m_bus_free);
 	u8 const priority = m_external.gated_priority();
 	m_external.advance();
 
-	// Fetch half a line ahead. The wrap entry at column 32 shares the
-	// request time of column 31, then the first half of the next row follows.
+	// Fetch half a line ahead. Column zero is fetched at the end of
+	// this row and again at the start of the next. Sparse maps expose
+	// a three-clock offset even when column 31 is empty.
 	for (;;)
 	{
 		u64 graphics = ~u64(0);
 		offs_t last = 0;
 		while (m_column <= 32)
 		{
-			u32 const index = (m_column + 16) & 31;
+			u32 const index = (m_column <= 16) ? (m_column + 16) & 31 : m_column - 17;
 			if (!m_graphics_address)
 				m_graphics_address = m_graphics_fetches.first[index];
 			if (m_graphics_address)
 			{
-				graphics = std::max(m_graphics_ready, m_grid_start + (m_column + (m_column < 16)) * COLUMN_CLOCKS);
+				u64 const slot = m_grid_start + (m_column + (m_column < 16)) * COLUMN_CLOCKS;
+				graphics = std::max(m_graphics_ready, slot + (m_column == 16 ? xavix_device::CLOCK_DIVIDER : 0));
 				last = m_graphics_fetches.last[index];
 				break;
 			}
@@ -818,9 +821,17 @@ u32 xavix_bus_device::dma_grant(u8 access_clocks, u8 launch)
 		}
 		if (client == DMA)
 		{
+			// Replaying earlier display and sound requests must not replace
+			// a byte driven more recently by the CPU.
+			if (launch && !access_clocks && (m_bus_free + m_external_idle <= now))
+			{
+				m_sample_address = 0;
+				m_sample_sound = false;
+			}
+
 			// A low-source read leaves the address undriven. It can see
-			// the head of a burst beginning during its two-clock aperture.
-			if (!access_clocks && graphics <= sound && graphics > grant && graphics - grant <= 2)
+			// the first byte of a burst beginning on the following clock.
+			if (!access_clocks && graphics <= sound && graphics == grant + 1)
 				m_sample_address = m_graphics_address;
 			break;
 		}
@@ -1146,7 +1157,7 @@ u8 xavix_bus_device::cpu_access(u8 access_clocks, bool forced_wait)
 		wait += cpu_clocks - xavix_device::CLOCK_DIVIDER;
 	}
 	else
-		m_external_idle = std::min(COLUMN_CLOCKS, m_external_idle + xavix_device::CLOCK_DIVIDER + wait);
+		m_external_idle = std::min(m_line_clocks, m_external_idle + xavix_device::CLOCK_DIVIDER + wait);
 	return wait;
 }
 
