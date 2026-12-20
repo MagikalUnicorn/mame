@@ -192,6 +192,14 @@ private:
 		s64 right = 0;
 	};
 
+	struct output_mix
+	{
+		stereo_output held;
+		stereo_output sum;
+		stereo_output lane[OUTPUT_LANE_COUNT];
+		bool uniform = false;
+	};
+
 	struct output_stage
 	{
 		u8 sample_latch = 0;
@@ -204,21 +212,25 @@ private:
 
 		void reset_controls();
 		void update_latch_clocks();
-		void mix_slot(u32 voice, const voice_output &output, u8 rate_divider, stereo_output &held, stereo_output &total);
-		stereo_output held_output() const;
+		void mix_slot(u32 voice, const voice_output &output, u8 rate_divider, output_mix &mix, stereo_output &total);
+		void refresh_mix(output_mix &mix) const;
 		u32 voice_limit() const { return BIT(mixer_control, 5) ? 4 : BIT(mixer_control, 4) ? 8 : VOICE_COUNT; }
 		bool parallel() const { return BIT(dac_control, 7); }
 		s32 amplifier_gain() const;
 
 	private:
-		std::array<int, 6> latch_clocks;
-		u8 latch_count;
-
 		// This calibration maps the centred analogue voltage to doubled PCM units,
 		// allowing interval clipping without changing the final rounding step.
 		static constexpr s64 CLIP_MIN_X2 = -((1'650'000LL - 400'000) * 3'000 / (255 * 255));
 		static constexpr s64 CLIP_MAX_X2 = (2'600'000LL - 1'650'000) * 3'000 / (255 * 255);
 		static constexpr s32 GAIN[8] = { 2, 4, 8, 12, 16, 20, 20, 20 };
+
+		stereo_output contribution(const output_lane &target) const;
+		void update_mix(output_mix &mix, u32 voice, bool identical) const;
+		void amplify(output_mix &mix) const;
+
+		std::array<int, 6> latch_clocks;
+		u8 latch_count;
 	};
 
 	u8 voice_register_r(offs_t offset);

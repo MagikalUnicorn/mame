@@ -709,7 +709,9 @@ void xavix_sound_device::render_slots(u64 next_frame, u32 first, u32 end)
 		m_envelope = {};
 	}
 	stereo_output &total = m_frame_total;
-	stereo_output held = m_output_stage.held_output();
+	// Controls are fixed for this batch.
+	output_mix mix;
+	m_output_stage.refresh_mix(mix);
 
 	u32 const period = u32(m_rate_divider) + 1;
 	for (u32 phase = first; phase < end; phase++)
@@ -724,7 +726,7 @@ void xavix_sound_device::render_slots(u64 next_frame, u32 first, u32 end)
 			m_wave_target = VOICE_COUNT;
 		const voice_output output = advance_wave(voice);
 		u8 const divider = m_bus_timer ? m_slot_divider : m_rate_divider;
-		m_output_stage.mix_slot(voice, output, divider, held, total);
+		m_output_stage.mix_slot(voice, output, divider, mix, total);
 		m_frame_clocks += divider + 1;
 		m_slot_divider = m_rate_divider;
 		m_sample_bus_clock = edge - 1;
@@ -1026,8 +1028,9 @@ void xavix_sound_device::output_stage::update_latch_clocks()
 	latch_count = std::unique(latch_clocks.begin(), latch_clocks.end()) - latch_clocks.begin();
 }
 
-void xavix_sound_device::output_stage::mix_slot(u32 voice, const voice_output &output, u8 rate_divider, stereo_output &held, stereo_output &total)
+void xavix_sound_device::output_stage::mix_slot(u32 voice, const voice_output &output, u8 rate_divider, output_mix &mix, stereo_output &total)
 {
+	const stereo_output &held = mix.held;
 	if (voice >= voice_limit())
 	{
 		total.left += held.left * (int(rate_divider) + 1);
@@ -1060,7 +1063,7 @@ void xavix_sound_device::output_stage::mix_slot(u32 voice, const voice_output &o
 			target = {};
 		}
 		if (changed)
-			held = held_output();
+			update_mix(mix, voice, true);
 		total.left += held.left * (first + 1);
 		total.right += held.right * (first + 1);
 		return;
@@ -1099,7 +1102,7 @@ void xavix_sound_device::output_stage::mix_slot(u32 voice, const voice_output &o
 					target.sample = blank || sample_latch == SAMPLE_END ? 0 : s8(sample_latch);
 				}
 			}
-			held = held_output();
+			update_mix(mix, voice, clock == sample_clock && rate_divider >= gain_clock);
 		}
 
 		// Output lanes see the previous shared latch value when clocks coincide.
@@ -1116,22 +1119,63 @@ void xavix_sound_device::output_stage::mix_slot(u32 voice, const voice_output &o
 	total.right += held.right * (cursor + 1);
 }
 
-xavix_sound_device::stereo_output xavix_sound_device::output_stage::held_output() const
+xavix_sound_device::stereo_output xavix_sound_device::output_stage::contribution(const output_lane &target) const
 {
-	stereo_output result;
-	if (!master_volume)
-		return result;
+	const s64 scaled = (s64(target.sample) * target.gain * master_volume) / 255;
+	return { (scaled * target.volume[OUTPUT_LEFT]) / 255, (scaled * target.volume[OUTPUT_RIGHT]) / 255 };
+}
 
-	for (const output_lane &held : lane)
+void xavix_sound_device::output_stage::amplify(output_mix &mix) const
+{
+	mix.held.left = std::clamp<s64>(mix.sum.left * amplifier_gain() * 3, CLIP_MIN_X2, CLIP_MAX_X2);
+	mix.held.right = std::clamp<s64>(mix.sum.right * amplifier_gain() * 3, CLIP_MIN_X2, CLIP_MAX_X2);
+}
+
+void xavix_sound_device::output_stage::refresh_mix(output_mix &mix) const
+{
+	mix.sum = {};
+	if (master_volume)
 	{
-		const s64 scaled = (s64(held.sample) * held.gain * master_volume) / 255;
-		result.left += (scaled * held.volume[OUTPUT_LEFT]) / 255;
-		result.right += (scaled * held.volume[OUTPUT_RIGHT]) / 255;
+		for (u32 i = 0; i < OUTPUT_LANE_COUNT; i++)
+		{
+			const stereo_output level = contribution(lane[i]);
+			if (!parallel())
+				mix.lane[i] = level;
+			mix.sum.left += level.left;
+			mix.sum.right += level.right;
+		}
+		amplify(mix);
 	}
+	else
+		mix.held = {};
+}
 
-	result.left = std::clamp<s64>(result.left * amplifier_gain() * 3, CLIP_MIN_X2, CLIP_MAX_X2);
-	result.right = std::clamp<s64>(result.right * amplifier_gain() * 3, CLIP_MIN_X2, CLIP_MAX_X2);
-	return result;
+void xavix_sound_device::output_stage::update_mix(output_mix &mix, u32 voice, bool identical) const
+{
+	if (!master_volume)
+		return;
+
+	// Only the selected multiplexed lane changes between latch clocks.
+	if (!parallel())
+	{
+		const u32 index = voice & (OUTPUT_LANE_COUNT - 1);
+		const stereo_output level = contribution(lane[index]);
+		mix.sum.left += level.left - mix.lane[index].left;
+		mix.sum.right += level.right - mix.lane[index].right;
+		mix.lane[index] = level;
+		amplify(mix);
+	}
+	else if (identical || mix.uniform)
+	{
+		// Once all three latches have been written in parallel the lanes
+		// stay identical for the rest of this render.
+		mix.uniform = true;
+		const stereo_output level = contribution(lane[0]);
+		mix.sum = { level.left * OUTPUT_LANE_COUNT, level.right * OUTPUT_LANE_COUNT };
+		amplify(mix);
+	}
+	else
+		refresh_mix(mix);
 }
 
 s32 xavix_sound_device::output_stage::amplifier_gain() const
