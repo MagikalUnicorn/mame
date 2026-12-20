@@ -247,34 +247,42 @@ u32 xavix_video_device::counter_interval(counter_config const &config, video_cou
 	return ticks;
 }
 
+void xavix_video_device::advance_counter_interval(counter_config const &config, video_counters &counters, u32 elapsed)
+{
+	u16 const horizontal = (counters.horizontal & 0x1000) | ((counters.horizontal + 2 * (elapsed - 1)) & 0x0fff);
+	u16 const vertical = counters.vertical;
+	counters.picture_x = (counters.picture_x + elapsed) & 0x0fff;
+	if ((horizontal >> 1) == config.horizontal_reference)
+	{
+		counters.picture_x = config.left;
+		counters.picture_y = ((vertical >> 1) == config.vertical_reference)
+				? config.top
+				: (counters.picture_y + 1) & 0x01ff;
+	}
+
+	if (((horizontal & 0x0fff) >> 1) == (config.horizontal_period >> 1))
+	{
+		counters.horizontal = (horizontal ^ 0x1000) & 0x1000;
+		counters.horizontal |= BIT(horizontal, 0) + 1 - BIT(config.horizontal_period, 0);
+		counters.vertical = (vertical == config.vertical_period) ? 0 : (vertical + 1) & 0x03ff;
+	}
+	else
+	{
+		counters.horizontal = (horizontal & 0x1000) | ((horizontal + 2) & 0x0fff);
+	}
+}
+
 void xavix_video_device::advance_counters(counter_config const &config, video_counters &counters, u64 ticks)
 {
-	while (ticks)
+	u32 interval = counter_interval(config, counters);
+	while (ticks >= interval)
 	{
-		u32 const elapsed = std::min<u64>(ticks, counter_interval(config, counters));
-		u16 const horizontal = (counters.horizontal & 0x1000) | ((counters.horizontal + 2 * (elapsed - 1)) & 0x0fff);
-		u16 const vertical = counters.vertical;
-		counters.picture_x = (counters.picture_x + elapsed) & 0x0fff;
-		if ((horizontal >> 1) == config.horizontal_reference)
-		{
-			counters.picture_x = config.left;
-			counters.picture_y = ((vertical >> 1) == config.vertical_reference)
-					? config.top
-					: (counters.picture_y + 1) & 0x01ff;
-		}
-
-		if (((horizontal & 0x0fff) >> 1) == (config.horizontal_period >> 1))
-		{
-			counters.horizontal = (horizontal ^ 0x1000) & 0x1000;
-			counters.horizontal |= BIT(horizontal, 0) + 1 - BIT(config.horizontal_period, 0);
-			counters.vertical = (vertical == config.vertical_period) ? 0 : (vertical + 1) & 0x03ff;
-		}
-		else
-		{
-			counters.horizontal = (horizontal & 0x1000) | ((horizontal + 2) & 0x0fff);
-		}
-		ticks -= elapsed;
+		advance_counter_interval(config, counters, interval);
+		ticks -= interval;
+		interval = counter_interval(config, counters);
 	}
+	counters.horizontal = (counters.horizontal & 0x1000) | ((counters.horizontal + 2 * ticks) & 0x0fff);
+	counters.picture_x = (counters.picture_x + ticks) & 0x0fff;
 }
 
 void xavix_video_device::sync_video_counters()
@@ -319,8 +327,9 @@ bool xavix_video_device::advance_arena(counter_config const &config, video_count
 	while (ticks)
 	{
 		u32 const elapsed = std::min<u64>(ticks, arena_interval(config, counters, arena));
-		advance_counters(config, counters, elapsed - 1);
-		u32 const x = counters.picture_x;
+		// The interval cannot cross a picture counter reload. Compare the
+		// last clock with the arena boundary before applying that reload.
+		u32 const x = (counters.picture_x + elapsed - 1) & 0x0fff;
 		bool const match = (counters.picture_y >= PICTURE_FIRST_ROW) && (counters.picture_y < PICTURE_END_ROW)
 				&& !BIT(x, 11) && ((x >> 3) == (arena.flag ? m_arena_end : m_arena_start));
 		edge |= arena.compare && !match;
@@ -334,7 +343,7 @@ bool xavix_video_device::advance_arena(counter_config const &config, video_count
 			else if (match)
 				arena.flag = !arena.flag;
 		}
-		advance_counters(config, counters, 1);
+		advance_counter_interval(config, counters, elapsed);
 		ticks -= elapsed;
 	}
 	return edge;
@@ -386,7 +395,7 @@ xavix_video_device::picture_event_delays xavix_video_device::predict_picture_del
 		}
 		else
 		{
-			advance_counters(config, counters, interval);
+			advance_counter_interval(config, counters, interval);
 		}
 		elapsed += interval;
 		if (vertical && !counters.vertical)

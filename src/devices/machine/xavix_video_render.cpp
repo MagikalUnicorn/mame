@@ -57,6 +57,26 @@ u8 xavix_video_device::packed_reader::read(u32 bits)
 	return data;
 }
 
+void xavix_video_device::packed_reader::skip(u32 bits)
+{
+	if (bits <= m_bits)
+	{
+		m_data >>= bits;
+		m_bits -= bits;
+		return;
+	}
+
+	// Advance the packed stream while preserving the callback order.
+	bits -= m_bits;
+	while (bits >= 8)
+	{
+		m_read(m_address++ & 0x07ffffff);
+		bits -= 8;
+	}
+	m_bits = bits ? 8 - bits : 0;
+	m_data = bits ? (m_read(m_address++ & 0x07ffffff) >> bits) : 0;
+}
+
 //-------------------------------------------------
 //  Colour Conversion and Output
 //-------------------------------------------------
@@ -1023,7 +1043,7 @@ void superxavix_video_device::mix_bitmap_layer(screen_device &screen, const rect
 	int const alignment_clocks = BIT(m_graphics_mode, 0) ? PAIRED_PIXEL_CLOCKS : OUTPUT_PIXEL_CLOCKS;
 	auto const output_position = [alignment_clocks] (int clocks)
 	{
-		return aligned_output_position(clocks, alignment_clocks, OUTPUT_PIXEL_CLOCKS);
+		return ((clocks + alignment_clocks - 1) & -alignment_clocks) / OUTPUT_PIXEL_CLOCKS;
 	};
 	int const origin_delta = origin_x - output_position(first_clock);
 
@@ -1033,6 +1053,15 @@ void superxavix_video_device::mix_bitmap_layer(screen_device &screen, const rect
 		source_width = std::min(source_width, int((address_right - address_left) * 8 / bits_per_pixel));
 	if (!source_width)
 		return;
+
+	// Count pixel starts up to each edge by rounding it back to the sample grid.
+	auto const pixel_starts = [alignment_clocks, origin_delta, first_clock, pixel_clocks] (int edge)
+	{
+		int const clocks = ((edge - origin_delta) * OUTPUT_PIXEL_CLOCKS) & -alignment_clocks;
+		return std::max(0, clocks - first_clock + pixel_clocks) / pixel_clocks;
+	};
+	int const first_pixel = std::clamp(pixel_starts(cliprect.left()) - 1, 0, source_width);
+	int const end_pixel = std::min(pixel_starts(cliprect.right()), source_width);
 
 	int const yoffset = render_offset().second;
 	// A partial update can request rows ahead of the beam. Project them
@@ -1049,11 +1078,13 @@ void superxavix_video_device::mix_bitmap_layer(screen_device &screen, const rect
 		if (!row.enabled)
 			continue;
 		packed_reader pixels(m_bitmap_read_cb, base + row.offset + address_left);
+		if (first_pixel)
+			pixels.skip(first_pixel * bits_per_pixel);
 
 		u8 const *const priorities = &screen.priority().pix(y);
 		u16 *const pens = &m_pen_bitmap.pix(y);
-		int source_clock = first_clock;
-		for (int source_x = 0; source_x < source_width; ++source_x, source_clock += pixel_clocks)
+		int source_clock = first_clock + first_pixel * pixel_clocks;
+		for (int source_x = first_pixel; source_x < end_pixel; ++source_x, source_clock += pixel_clocks)
 		{
 			u8 const pen = pixels.read(bits_per_pixel);
 
@@ -1071,6 +1102,8 @@ void superxavix_video_device::mix_bitmap_layer(screen_device &screen, const rect
 					pens[x] = pen + PALETTE_BANK_ENTRIES;
 			}
 		}
+		if (end_pixel < source_width)
+			pixels.skip((source_width - end_pixel) * bits_per_pixel);
 	}
 }
 

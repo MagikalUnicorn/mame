@@ -224,6 +224,7 @@ protected:
 	public:
 		packed_reader(device_delegate<u8 (u32)> &read, offs_t address) : m_read(read), m_address(address) { }
 		u8 read(u32 bits);
+		void skip(u32 bits);
 
 	private:
 		device_delegate<u8 (u32)> &m_read;
@@ -375,6 +376,7 @@ private:
 	u8 arena_ctrl_r();
 	void arena_ctrl_w(u8 data);
 	TIMER_CALLBACK_MEMBER(arena_irq_gen);
+	static void advance_counter_interval(counter_config const &config, video_counters &counters, u32 elapsed);
 	u32 arena_interval(counter_config const &config, video_counters const &counters, arena_state const &arena) const;
 	bool advance_arena(counter_config const &config, video_counters &counters, arena_state &arena, u64 ticks) const;
 	TIMER_CALLBACK_MEMBER(counter_field_start);
