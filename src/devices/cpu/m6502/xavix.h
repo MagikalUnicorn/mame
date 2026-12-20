@@ -261,7 +261,7 @@ private:
 	u8 const m_clock_divider;
 	// Bus callbacks return extra master clocks. Reads can replace the sampled byte.
 	device_delegate<u8 (u32 address, u8 &data)> m_bus_read_cb;
-	device_delegate<u8 (u32 address, u8 data)> m_bus_write_cb;
+	device_delegate<u8 (u32 address, u8 data, bool wait)> m_bus_write_cb;
 	devcb_read_line m_write_wait_cb;
 	u8 m_external_clock_remainder;
 };

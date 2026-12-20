@@ -133,7 +133,7 @@ private:
 	void refresh_external_bus_ctrl();
 	u8 sound_data_r(offs_t address);
 	u8 cpu_bus_read(u32 address, u8 &data);
-	u8 cpu_bus_write(u32 address, u8 data);
+	u8 cpu_bus_write(u32 address, u8 data, bool wait);
 	u8 sleep_ctrl_r();
 	void sleep_ctrl_w(u8 data);
 	u8 power_status_r();

@@ -142,7 +142,7 @@ offs_t xavix_device::pc_to_external(u16 pc)
 
 u32 xavix_device::execute_max_cycles() const noexcept
 {
-	// The longest original XaviX read takes ten clocks before contention.
+	// The longest original XaviX access takes ten clocks before contention.
 	// Allow for the fraction carried from the previous access.
 	u32 const cycles = (10 * MAX_READ_STRETCH + CLOCK_DIVIDER - 1) / CLOCK_DIVIDER;
 	return m6502_device::execute_max_cycles() * cycles;
@@ -254,7 +254,7 @@ u8 xavix_device::finish_read(u32 address, u8 data)
 
 void xavix_device::add_wait_clocks(u8 clocks)
 {
-	// The opcode core counts one cycle per access. External reads and low-bus
+	// The opcode core counts one cycle per access. External transfers and low-bus
 	// waits share the fractional part of the next CPU cycle.
 	u32 const wait = clocks + m_external_clock_remainder;
 	access_after_delay(wait / m_clock_divider);
@@ -345,7 +345,7 @@ void xavix_device::mi_xavix::write_banked(uint32_t adr, uint8_t val)
 	if (m_base->machine().side_effects_disabled() || m_base->access_to_be_redone_noclear())
 		return;
 
-	u8 const extra = m_base->m_bus_write_cb.isnull() ? 0 : m_base->m_bus_write_cb(adr, val);
+	u8 const extra = m_base->m_bus_write_cb.isnull() ? 0 : m_base->m_bus_write_cb(adr, val, wait);
 	if (wait || extra)
 		m_base->add_wait_clocks(extra ? extra : 1);
 }

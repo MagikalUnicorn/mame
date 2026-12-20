@@ -607,7 +607,7 @@ u8 xavix_soc_device::sample_external_data(u8 clocks, u8 data)
 
 u8 xavix_soc_device::dma_source_r(offs_t address)
 {
-	u8 const clocks = xavix_bus_timing::read_clocks_with_turnaround(external_access_clocks(address));
+	u8 const clocks = xavix_bus_timing::clocks_with_turnaround(external_access_clocks(address));
 	if (clocks)
 		return sample_external_data(clocks, m_external_data_read_cb(address));
 
@@ -725,23 +725,18 @@ u8 xavix_soc_device::sound_data_r(offs_t address)
 u8 xavix_soc_device::cpu_bus_read(u32 address, u8 &data)
 {
 	u8 const access = external_access_clocks(address);
-	u8 const clocks = xavix_bus_timing::read_clocks_with_turnaround(access);
+	u8 const clocks = xavix_bus_timing::clocks_with_turnaround(access);
 	if (clocks)
 	{
 		if (m_dma->active())
-			m_bus->before_cpu_read(clocks);
+			m_bus->before_cpu_access(clocks);
 		data = sample_external_data(clocks, data);
 	}
 
 	// Undriven register bits retain the preceding CPU byte, including the
 	// dummy read during an indexed page crossing.
 	m_cpu_data = data;
-	u8 wait = m_bus->cpu_access(access != 0, access);
-	if (clocks > xavix_device::CLOCK_DIVIDER)
-		wait += clocks - xavix_device::CLOCK_DIVIDER;
-	else if (!clocks && !wait && m_bus->cpu_wait_r())
-		wait = 1;
-	return wait;
+	return m_bus->cpu_access(access, !access && m_bus->cpu_wait_r());
 }
 
 u8 xavix2000_soc_device::cpu_bus_read(u32 address, u8 &)
@@ -751,10 +746,18 @@ u8 xavix2000_soc_device::cpu_bus_read(u32 address, u8 &)
 	return clocks > xavix2000_device::CLOCK_DIVIDER ? clocks - xavix2000_device::CLOCK_DIVIDER : 0;
 }
 
-u8 xavix_soc_device::cpu_bus_write(u32 address, u8 data)
+u8 xavix_soc_device::cpu_bus_write(u32 address, u8 data, bool wait)
 {
+	u8 const access = external_access_clocks(address);
+	if (access)
+	{
+		if (m_dma->active())
+			m_bus->before_cpu_access(xavix_bus_timing::clocks_with_turnaround(access));
+		// An external write drives the byte sampled by the next four-clock read.
+		m_external_data = data;
+	}
 	m_cpu_data = data;
-	return m_bus->cpu_access(xavix_bus_timing::external_access(address), 0);
+	return m_bus->cpu_access(access, wait);
 }
 
 //-------------------------------------------------

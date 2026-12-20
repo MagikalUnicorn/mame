@@ -755,7 +755,7 @@ void xavix_bus_device::update_bus_demand()
 		// throughput. Bound unmeasured loads at that point.
 		u32 const limit = xavix_device::MAX_READ_STRETCH;
 		busy = std::min(busy, m_line_clocks * (limit - 1) / limit);
-		m_sustained_wait[length - 3] = xavix_bus_timing::read_clocks_with_turnaround(length) * ((busy << 16) / (m_line_clocks - busy));
+		m_sustained_wait[length - 3] = xavix_bus_timing::clocks_with_turnaround(length) * ((busy << 16) / (m_line_clocks - busy));
 	}
 }
 
@@ -866,7 +866,7 @@ void xavix_bus_device::advance_column()
 		m_graphics_fetches = m_video->scanline_fetches(1).graphics;
 }
 
-void xavix_bus_device::before_cpu_read(u8 clocks)
+void xavix_bus_device::before_cpu_access(u8 clocks)
 {
 	auto const transfer = m_dma->pending_transfer();
 	if (!transfer || !transfer->reading)
@@ -874,7 +874,7 @@ void xavix_bus_device::before_cpu_read(u8 clocks)
 
 	// A four-clock read sees the previous external byte. If the DMA read
 	// is already on the bus, latch it before the CPU replaces that byte.
-	u8 const source_clocks = xavix_bus_timing::read_clocks_with_turnaround(m_external_access_clocks_cb(transfer->source));
+	u8 const source_clocks = xavix_bus_timing::clocks_with_turnaround(m_external_access_clocks_cb(transfer->source));
 	if (source_clocks && (clocks == 4 || source_clocks == 4)
 			&& transfer->clocks - m_cpu_phase_cb() - m_cpu_wait_clocks < source_clocks)
 		m_dma->latch_source();
@@ -896,7 +896,7 @@ u8 xavix_bus_device::external_wait(u8 access_clocks, u32 idle)
 	{
 		// Estimate how much of the queue can drain between spaced CPU
 		// reads. A new column can request another row every eight pixels.
-		u32 const clocks = xavix_bus_timing::read_clocks_with_turnaround(access_clocks);
+		u32 const clocks = xavix_bus_timing::clocks_with_turnaround(access_clocks);
 		u32 const elapsed = m_row_bytes * access_clocks + clocks + idle;
 		if (idle && elapsed < COLUMN_CLOCKS)
 			wait = std::min(wait, isolated + ((COLUMN_CLOCKS - elapsed) << 16));
@@ -926,7 +926,7 @@ u32 xavix_bus_device::dma_read_clocks(offs_t source, bool start)
 	// With $7810 bit 1 set, allow one turnaround clock between
 	// reads and at least two four-clock CPU cycles per byte.
 	u8 const access = m_external_access_clocks_cb(source);
-	u8 const clocks = xavix_bus_timing::read_clocks_with_turnaround(access);
+	u8 const clocks = xavix_bus_timing::clocks_with_turnaround(access);
 	u8 launch = 2;
 	u32 read = clocks ? clocks : LOW_READ_CLOCKS;
 	if (BIT(m_internal.control, 1))
@@ -959,19 +959,19 @@ u8 xavix_bus_device::dma_completion_clocks(offs_t source)
 	return m_external_access_clocks_cb(source) ? 2 : m_low_dma_irq_clocks;
 }
 
-u8 xavix_bus_device::arbitrate_dma(u8 read_clocks, u8 phase, bool cpu_first)
+u8 xavix_bus_device::arbitrate_dma(u8 cpu_clocks, u8 phase, bool cpu_first)
 {
 	auto const transfer = m_dma->pending_transfer();
 	if (!transfer)
 		return std::exchange(m_cpu_wait_clocks, 0);
 
 	// A pending source read still has the two-clock destination write ahead of it.
-	int const source_clocks = xavix_bus_timing::read_clocks_with_turnaround(m_external_access_clocks_cb(transfer->source));
+	int const source_clocks = xavix_bus_timing::clocks_with_turnaround(m_external_access_clocks_cb(transfer->source));
 	bool const slow = BIT(m_internal.control, 1);
 	bool const sprite = m_video->sprite_dma_active();
 	int const remaining = transfer->clocks;
 	int const to_write = remaining + (transfer->reading ? 2 : 0);
-	if (!read_clocks && cpu_first && (!slow || sprite))
+	if (!cpu_clocks && cpu_first && (!slow || sprite))
 	{
 		// CPU-first grants leave no internal slot for general DMA when the
 		// CPU and sprite engine both make consecutive two-clock requests.
@@ -988,7 +988,7 @@ u8 xavix_bus_device::arbitrate_dma(u8 read_clocks, u8 phase, bool cpu_first)
 		}
 		return std::exchange(m_cpu_wait_clocks, 0);
 	}
-	if (!read_clocks && sprite)
+	if (!cpu_clocks && sprite)
 	{
 		// With both engines active each DMA write reserves an extra slot.
 		// In wait-state mode it also displaces the next sprite access.
@@ -1004,15 +1004,15 @@ u8 xavix_bus_device::arbitrate_dma(u8 read_clocks, u8 phase, bool cpu_first)
 	}
 
 	// Low sources and reads that fit in two wait-state CPU cycles can
-	// interleave with internal accesses. Longer CPU reads extend the byte.
+	// interleave with internal accesses. Longer CPU accesses extend the byte.
 	if (!source_clocks || (slow && source_clocks + 1 <= MIN_WAIT_READ_CLOCKS))
 	{
 		int const cycle = slow ? 4 : 3;
-		if (read_clocks > cycle)
-			m_dma->delay_transfer(read_clocks - cycle);
+		if (cpu_clocks > cycle)
+			m_dma->delay_transfer(cpu_clocks - cycle);
 		return std::exchange(m_cpu_wait_clocks, 0);
 	}
-	if (!read_clocks && slow)
+	if (!cpu_clocks && slow)
 	{
 		// Model the CPU using the last two clocks of each four-clock
 		// internal access. A two-clock DMA write already granted or
@@ -1029,7 +1029,7 @@ u8 xavix_bus_device::arbitrate_dma(u8 read_clocks, u8 phase, bool cpu_first)
 	int const period = source_clocks + 2;
 	int const slot = (to_write + period - phase - m_cpu_wait_clocks) % period + 1;
 
-	if (!read_clocks)
+	if (!cpu_clocks)
 	{
 		// Internal accesses coinciding with a byte boundary lose a clock.
 		// Charge whole CPU cycles during the burst and carry the remainder
@@ -1041,11 +1041,11 @@ u8 xavix_bus_device::arbitrate_dma(u8 read_clocks, u8 phase, bool cpu_first)
 		return std::exchange(m_cpu_wait_clocks, 0);
 	}
 
-	// With two external requests the read phases share turnaround time.
+	// With two external requests model both as sharing turnaround time.
 	// In steady traffic one pair takes the sum of the programmed lengths.
 	int const overlap = slot - 4;
 	u8 const wait = std::exchange(m_cpu_wait_clocks, 0) + std::max(0, overlap);
-	int const delay = std::max(0, read_clocks - 6 + std::max(0, -overlap));
+	int const delay = std::max(0, cpu_clocks - 6 + std::max(0, -overlap));
 	if (delay)
 		m_dma->delay_transfer(delay);
 	return wait;
@@ -1068,26 +1068,28 @@ void xavix_bus_device::sprite_access()
 		m_internal.advance();
 }
 
-u8 xavix_bus_device::cpu_access(bool external, u8 access_clocks)
+u8 xavix_bus_device::cpu_access(u8 access_clocks, bool forced_wait)
 {
-	u8 const read_clocks = xavix_bus_timing::read_clocks_with_turnaround(access_clocks);
+	u8 const cpu_clocks = xavix_bus_timing::clocks_with_turnaround(access_clocks);
 	bool const cpu_first = m_internal.gated_priority() == CPU_PRIORITY;
-	u8 dma_wait = 0;
-	if (dma_pending() && (read_clocks || !external))
-		dma_wait = arbitrate_dma(read_clocks, m_cpu_phase_cb(), cpu_first);
+	u8 wait = 0;
+	if (dma_pending())
+		wait = arbitrate_dma(cpu_clocks, m_cpu_phase_cb(), cpu_first);
 
-	if (read_clocks)
-		dma_wait = std::max(dma_wait, external_wait(access_clocks, m_external_idle));
-
-	if (!external)
+	if (cpu_clocks)
+		wait = std::max(wait, external_wait(access_clocks, m_external_idle));
+	else
 	{
+		if (forced_wait)
+			wait = std::max<u8>(1, wait);
+
 		// RAM loops lose about one master clock per tilemap fetch slot.
 		// Assume this fits within any wait already imposed by sprite DMA or $7810.
 		m_internal_phase += xavix_device::CLOCK_DIVIDER * m_tilemap_reads;
 		if (m_internal_phase >= m_line_clocks)
 		{
 			m_internal_phase -= m_line_clocks;
-			dma_wait = std::max<u8>(1, dma_wait);
+			wait = std::max<u8>(1, wait);
 		}
 
 		// The slot sequence continues between transfers and across control
@@ -1097,23 +1099,23 @@ u8 xavix_bus_device::cpu_access(bool external, u8 access_clocks)
 
 	bool const was_requested = std::exchange(m_sprite_dma_requested, m_video->sprite_dma_active());
 	// A CPU launch shares its first slot with the control write. Keep
-	// granting during CPU accesses so an odd ROM read cannot add a byte.
+	// granting during CPU accesses so an odd external access cannot add a byte.
 	if (m_sprite_dma_requested && !m_video->sprite_dma_cpu_started() && !m_internal.control && !dma_pending())
 		m_video->run_sprite_dma();
 	else if (m_sprite_dma_requested)
 	{
 		bool const shared = !BIT(m_internal.control, 1);
 		u32 grants = 1;
-		if (read_clocks)
+		if (cpu_clocks)
 		{
 			// The preceding internal grant fixes the phase of the first
-			// external read. Carry fractional slots through a burst.
+			// external access. Carry fractional slots through a burst.
 			u32 const period = shared ? 2 : 3;
-			u32 const clocks = read_clocks + dma_wait + m_sprite_dma_phase;
+			u32 const clocks = cpu_clocks + wait + m_sprite_dma_phase;
 			grants = clocks / period;
 			m_sprite_dma_phase = clocks % period;
 		}
-		else if (!external)
+		else
 		{
 			// A CPU-first grant leaves one clock of a two-clock sprite
 			// slot. Otherwise the two transfers share all four clocks
@@ -1122,24 +1124,30 @@ u8 xavix_bus_device::cpu_access(bool external, u8 access_clocks)
 			if (was_requested && !cpu_first)
 			{
 				// The initiating write grants just one byte.
-				dma_wait = std::max<u8>(1, dma_wait);
-				grants = (xavix_device::CLOCK_DIVIDER + dma_wait) / (shared ? 2 : 4);
+				wait = std::max<u8>(1, wait);
+				// Switching to wait states cannot withdraw an outstanding shared grant.
+				u32 const period = (shared || !forced_wait) ? 2 : 4;
+				grants = (xavix_device::CLOCK_DIVIDER + wait) / period;
 			}
 		}
 
 		// CPU bus callbacks run on whole cycles. Include the fraction
 		// carried from earlier waits when scheduling the granted bytes.
 		u32 const divider = xavix_device::CLOCK_DIVIDER;
-		u32 const wait = !external && !shared ? std::max<u8>(1, dma_wait) : dma_wait;
-		u32 const clocks = std::max<u32>(divider, read_clocks) + wait + m_cpu_phase_cb();
+		u32 const clocks = std::max<u32>(divider, cpu_clocks) + wait + m_cpu_phase_cb();
 		m_video->grant_sprite_dma(grants, clocks / divider * divider, shared);
 	}
 
-	if (read_clocks)
+	if (cpu_clocks)
+	{
 		m_external_idle = 0;
+		// Loads and stores both occupy the bus for the programmed length
+		// plus turnaround. The CPU has already counted one internal cycle.
+		wait += cpu_clocks - xavix_device::CLOCK_DIVIDER;
+	}
 	else
-		m_external_idle = std::min(COLUMN_CLOCKS, m_external_idle + xavix_device::CLOCK_DIVIDER + dma_wait);
-	return dma_wait;
+		m_external_idle = std::min(COLUMN_CLOCKS, m_external_idle + xavix_device::CLOCK_DIVIDER + wait);
+	return wait;
 }
 
 //-------------------------------------------------

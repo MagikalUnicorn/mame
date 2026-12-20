@@ -27,9 +27,9 @@ public:
 		return region < 2 ? 0 : region - 1;
 	}
 
-	// XaviX adds two turnaround clocks to CPU and DMA reads. XaviX2000
+	// XaviX adds two clocks to CPU reads, writes and DMA reads. XaviX2000
 	// uses the programmed duration directly. Zero denotes an internal access.
-	static constexpr u8 read_clocks_with_turnaround(u8 access) { return access ? access + 2 : 0; }
+	static constexpr u8 clocks_with_turnaround(u8 access) { return access ? access + 2 : 0; }
 
 	// The three-bit access code selects byte-wide transfers without
 	// page timing when written through the SuperXaviX compatibility registers.

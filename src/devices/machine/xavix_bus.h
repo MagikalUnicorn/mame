@@ -48,8 +48,8 @@ public:
 	void sprite_request();
 
 	int cpu_wait_r() const;
-	u8 cpu_access(bool external, u8 access_clocks);
-	void before_cpu_read(u8 clocks);
+	u8 cpu_access(u8 access_clocks, bool forced_wait);
+	void before_cpu_access(u8 clocks);
 	u32 dma_read_clocks(offs_t source, bool start);
 	u8 dma_completion_clocks(offs_t source);
 	u8 dma_sample_r(u8 last_data);
@@ -136,7 +136,7 @@ private:
 	void arm_bus(u64 now);
 	void complete_sound_read(u16 client);
 	bool dma_pending() const;
-	u8 arbitrate_dma(u8 read_clocks, u8 phase, bool cpu_first);
+	u8 arbitrate_dma(u8 cpu_clocks, u8 phase, bool cpu_first);
 	u8 external_wait(u8 access_clocks, u32 idle);
 	u32 dma_grant(u8 access_clocks, u8 launch);
 	void advance_column();
