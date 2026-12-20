@@ -17,15 +17,15 @@
 DEFINE_DEVICE_TYPE(XAVIX_GOLF_SWING, xavix_golf_swing_device, "xavix_golf_swing", "XaviX Golf Swing Sensor")
 
 xavix_golf_swing_device::xavix_golf_swing_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock)
-	: xavix_ir_framed_device_base(mconfig, XAVIX_GOLF_SWING, tag, owner, clock, { 11, 9 }, 0x80 * 64)
+	: xavix_ir_framed_device_base(mconfig, XAVIX_GOLF_SWING, tag, owner, clock, { 11, 9 }, 0x84 * 64)
 	, m_swing_active(*this, "SWING_ACTIVE")
 	, m_swing_axis(*this, "SWING_%c", 'X')
 	, m_swing_buttons(*this, "SWING_BUTTONS")
 	, m_swing_power(*this, "SWING_POWER")
 	, m_swing_phase(0)
 {
-	// The receiver's alternating timer phases sample each 0x80-cell twice.
-	set_start_ticks(0x80 * 64);
+	// The receiver samples each bit twice. The two timer periods total
+	// 0x80 ticks, plus about four ticks to service and rearm the timer.
 }
 
 static INPUT_PORTS_START( xavix_golf_swing )
