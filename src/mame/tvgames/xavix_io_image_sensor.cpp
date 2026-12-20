@@ -399,9 +399,11 @@ void xavix_analog_image_sensor_device_base::device_start()
 	save_item(NAME(m_register_select));
 	save_item(NAME(m_register_data));
 	save_item(NAME(m_status));
-	save_item(NAME(m_pixel));
+	save_item(NAME(m_held_pixel));
 	save_item(NAME(m_row));
-	save_item(NAME(m_column));
+	save_item(NAME(m_row_start));
+	save_item(NAME(m_pixel_low_time));
+	save_item(NAME(m_pixel_period));
 	save_item(NAME(m_running));
 	save_item(NAME(m_exposure_scene));
 	save_item(NAME(m_exposure_sum));
@@ -505,14 +507,30 @@ void xavix_analog_image_sensor_device_base::control_w(u8 data, u8 direction)
 		sample_exposure_scene();
 }
 
+u32 xavix_analog_image_sensor_device_base::scan_position() const
+{
+	// Each row includes one additional clocked pixel with the final sample held.
+	attoseconds_t const elapsed = std::clamp((machine().time() - m_row_start).as_attoseconds(),
+			attoseconds_t(0), m_pixel_period * (IMAGE_WIDTH + 1) - 1);
+	u32 const column = elapsed / m_pixel_period;
+	return 2 * column + (elapsed - column * m_pixel_period >= m_pixel_low_time);
+}
+
 u8 xavix_analog_image_sensor_device_base::status_r() const
 {
-	return m_status;
+	return BIT(m_status, 1) ? (m_status | (BIT(scan_position(), 0) ? 0x04 : 0)) : m_status;
 }
 
 u8 xavix_analog_image_sensor_device_base::pixel_r() const
 {
-	return m_pixel;
+	if (!BIT(m_status, 1))
+		return m_held_pixel;
+
+	u32 const position = scan_position();
+	if (!position)
+		return m_held_pixel;
+	u32 const column = std::min<u32>((position - 1) / 2, IMAGE_WIDTH - 1);
+	return m_image[m_row * IMAGE_WIDTH + column];
 }
 
 void xavix_analog_image_sensor_device_base::command_w(u8 command)
@@ -557,9 +575,11 @@ void xavix_analog_image_sensor_device_base::stop_scan()
 	m_scan_timer->adjust(attotime::never);
 	m_running = false;
 	m_status = 0;
-	m_pixel = 0;
+	m_held_pixel = 0;
 	m_row = 0;
-	m_column = 0;
+	m_row_start = attotime::zero;
+	m_pixel_low_time = 0;
+	m_pixel_period = 0;
 	m_exposure_scene.fill(0);
 	m_exposure_sum.fill(0);
 	m_exposure_last_update = attotime::zero;
@@ -571,7 +591,6 @@ void xavix_analog_image_sensor_device_base::begin_exposure()
 {
 	m_status = 0;
 	m_row = 0;
-	m_column = 0;
 	m_exposure_sum.fill(0);
 	m_exposure_last_update = machine().time();
 	m_exposure_end = m_exposure_last_update + m_exposure_period;
@@ -611,51 +630,41 @@ void xavix_analog_image_sensor_device_base::finish_exposure()
 
 TIMER_CALLBACK_MEMBER(xavix_analog_image_sensor_device_base::scan_tick)
 {
-	bool event = false;
-	if (!BIT(m_status, 1))
+	bool const start = !BIT(m_status, 1);
+	if (start)
 	{
 		if (m_exposing)
 			finish_exposure();
 		else
 			capture_image();
 		m_row = 0;
-		m_column = 0;
-		m_pixel = m_image[0];
+		m_held_pixel = m_image[0];
 		m_status = 0x02;
-		event = m_event_source == event_source::FRAME_START || m_event_source == event_source::ROW_START;
-	}
-	else if (!BIT(m_status, 2))
-	{
-		// Hold each pixel across both clock phases, including the row's ADC-priming pulse.
-		m_pixel = m_image[m_row * IMAGE_WIDTH + std::min<u32>(m_column, IMAGE_WIDTH - 1)];
-		m_status |= 0x04;
 	}
 	else
 	{
-		m_status &= ~0x04;
-		if (++m_column == IMAGE_WIDTH + 1)
+		m_held_pixel = m_image[(m_row + 1) * IMAGE_WIDTH - 1];
+		if (++m_row == IMAGE_HEIGHT)
 		{
-			m_column = 0;
-			if (++m_row == IMAGE_HEIGHT)
+			if (!m_exposure_period.is_zero())
+				begin_exposure();
+			else
 			{
-				if (!m_exposure_period.is_zero())
-				{
-					begin_exposure();
-				}
-				else
-				{
-					m_status = m_frame_gap_pixel_high ? 0x04 : 0;
-					m_scan_timer->adjust(clocks_to_attotime(FRAME_GAP_CLOCKS));
-				}
-				if (m_event_source == event_source::FRAME_END)
-					m_event_cb();
-				return;
+				m_status = m_frame_gap_pixel_high ? 0x04 : 0;
+				m_scan_timer->adjust(clocks_to_attotime(FRAME_GAP_CLOCKS));
 			}
-			event = m_event_source == event_source::ROW_START;
+			if (m_event_source == event_source::FRAME_END)
+				m_event_cb();
+			return;
 		}
 	}
-	m_scan_timer->adjust(clocks_to_attotime(BIT(m_status, 2) ? m_pixel_high_clocks : m_pixel_low_clocks));
-	if (event)
+
+	// Generate the pixel phases as the data and status pins are read.
+	m_row_start = machine().time();
+	m_pixel_low_time = clocks_to_attotime(m_pixel_low_clocks).as_attoseconds();
+	m_pixel_period = m_pixel_low_time + clocks_to_attotime(m_pixel_high_clocks).as_attoseconds();
+	m_scan_timer->adjust(attotime(0, m_pixel_period * (IMAGE_WIDTH + 1)));
+	if (m_event_source == event_source::ROW_START || (start && m_event_source == event_source::FRAME_START))
 		m_event_cb();
 }
 

@@ -74,9 +74,11 @@ private:
 	u8 m_register_select;
 	u8 m_register_data;
 	u8 m_status;
-	u8 m_pixel;
+	u8 m_held_pixel;
 	u8 m_row;
-	u8 m_column;
+	attotime m_row_start;
+	attoseconds_t m_pixel_low_time;
+	attoseconds_t m_pixel_period;
 	bool m_running;
 	std::array<u8, IMAGE_WIDTH * IMAGE_HEIGHT> m_exposure_scene;
 	std::array<double, IMAGE_WIDTH * IMAGE_HEIGHT> m_exposure_sum;
@@ -84,6 +86,7 @@ private:
 	attotime m_exposure_end;
 	bool m_exposing;
 
+	u32 scan_position() const;
 	void command_w(u8 command);
 	void stop_scan();
 	void begin_exposure();
