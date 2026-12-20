@@ -524,6 +524,11 @@ u8 xavix_video_device::spriteram_r(offs_t offset)
 	if (machine().side_effects_disabled())
 		return m_spriteram[offset];
 
+	// During a shared transfer DMA selects the plane and both row addresses
+	// drive the latch. The CPU still receives the previously latched byte.
+	if (sprite_dma_active() && m_sprite_dma_shared)
+		offset = m_sprite_dma_dst * SPRITE_COUNT + (m_sprite_dma_row | (offset & (SPRITE_COUNT - 1)));
+
 	return std::exchange(m_sprite_read_latch, m_spriteram[offset]);
 }
 
