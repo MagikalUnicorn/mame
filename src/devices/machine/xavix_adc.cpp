@@ -13,8 +13,6 @@
     TODO:
     - Verify the assumed divide-by-four converter clock on original XaviX and XaviX2000.
     - Measure the gain of AN0 and AN1 with control bits 2 and 3 respectively.
-    - Measure the exact hold edge and how much progress a repeated Start retains
-      on original XaviX.
     - Determine when changing the rate from 2 to 1 ends conversion early
       with only the high bits of the result available on original XaviX.
     - Implement tablet-mode analogue routing.
@@ -128,17 +126,21 @@ void xavix_adc_device::device_reset()
 
 void xavix_adc_device::start_conversion()
 {
-	m_request_pending = true;
 	if (m_generation == xavix_generation::ORIGINAL)
 	{
-		// A repeated Start before the hold edge takes a full conversion.
-		// Afterwards it finishes sooner. Assume it restarts the divider
-		// with the edges already accepted by the converter.
-		// TODO: Verify the held value when restarting on another channel.
+		// Start resets the divider. Once the input is held, another
+		// Start preserves both the sample and the conversion progress.
 		m_original_phase = 0;
 		if (!m_countdown)
+		{
+			m_request_pending = true;
 			m_countdown = ORIGINAL_CONVERSION_EDGES;
+		}
 		schedule_original_completion();
+	}
+	else
+	{
+		m_request_pending = true;
 	}
 }
 
