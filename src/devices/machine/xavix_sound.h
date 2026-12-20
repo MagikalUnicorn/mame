@@ -15,6 +15,9 @@ class xavix_sound_device : public device_t, public device_sound_interface, publi
 public:
 	xavix_sound_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock);
 
+	template <typename... T> void set_update_callback(T &&... args) { m_update_cb.set(std::forward<T>(args)...); }
+	template <typename... T> void set_clock_callback(T &&... args) { m_clock_cb.set(std::forward<T>(args)...); }
+
 	template <typename... T> void set_bus_request_callback(T &&... args) { m_bus_request_cb.set(std::forward<T>(args)...); }
 	void grant(bool envelope);
 
@@ -26,6 +29,10 @@ public:
 
 	void synchronize();
 	u64 sample_bus_clock() const { return m_sample_bus_clock; }
+
+	// SuperXaviX peripheral scheduling
+	std::pair<u64, u64> next_update() const { return { m_update_order ? m_next_request : ~u64(0), m_update_order }; }
+	void internal_update(u64 now);
 
 protected:
 	// device_t implementation
@@ -255,14 +262,16 @@ private:
 	void update_descriptor_tap();
 	void update_irq();
 
+	bool uses_bus_arbitration() const { return !m_bus_request_cb.isnull(); }
 	u16 &voice_register(u32 voice, u32 index);
 	u16 descriptor_address(u32 voice, u32 field) const { return (u16(m_work_page) << 8) | (voice << 4) | field; }
 	u8 descriptor_byte_r(u32 voice, u32 field) { return m_descriptors.read_byte(descriptor_address(voice, field)); }
-	u16 descriptor_word_r(u32 voice, u32 field) { return m_bus_timer ? m_envelope_latch : u16(descriptor_byte_r(voice, field)) | (u16(descriptor_byte_r(voice, field + 1)) << 8); }
+	u16 descriptor_word_r(u32 voice, u32 field) { return uses_bus_arbitration() ? m_envelope_latch : u16(descriptor_byte_r(voice, field)) | (u16(descriptor_byte_r(voice, field + 1)) << 8); }
 	void descriptor_byte_w(u32 voice, u32 field, u8 data) { m_descriptors.write_byte(descriptor_address(voice, field), data); }
 
 	u64 current_clock() const;
-	u64 advance_bus();
+	void advance_bus(u64 now);
+	void schedule_read(u64 when, s32 phase);
 	void schedule_request(u64 now);
 	void check_wave_read(u32 voice);
 	TIMER_CALLBACK_MEMBER(request_tick);
@@ -282,6 +291,11 @@ private:
 	emu_timer *m_tempo_timer[TEMPO_TIMER_COUNT];
 
 	emu_timer *m_bus_timer;
+	device_delegate<u64 (u64)> m_update_cb;
+	device_delegate<u64 (device_t const &)> m_clock_cb;
+	u64 m_update_order;
+	u64 m_next_request;
+	s32 m_request_phase;
 	u32 m_wave_address;
 	u32 m_envelope_address;
 	bool m_wave_pending;
@@ -308,6 +322,8 @@ private:
 	u64 m_next_phase;
 	u64 m_sample_bus_clock; // only valid during a sample read callback
 	s32 m_output[OUTPUT_CHANNEL_COUNT];
+	s32 m_previous_output[OUTPUT_CHANNEL_COUNT];
+	u64 m_output_clock;
 	output_stage m_output_stage;
 
 	address_space_config m_descriptor_config;

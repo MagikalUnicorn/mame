@@ -2038,6 +2038,7 @@ if CPUS["XAVIX"] then
 	files {
 		MAME_DIR .. "src/devices/cpu/m6502/xavix.cpp",
 		MAME_DIR .. "src/devices/cpu/m6502/xavix.h",
+		MAME_DIR .. "src/devices/cpu/m6502/xavix_bus_timing.h",
 	}
 
 	custombuildtask {

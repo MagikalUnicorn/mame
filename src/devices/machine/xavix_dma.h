@@ -37,9 +37,10 @@ public:
 	void delay_transfer(u8 clocks);
 	void external_release_w(int state);
 
-	// Super XaviX uses separate external read and internal write grants.
+	// SuperXaviX uses separate external read and internal write grants.
 	bool read_requested() const;
-	bool write_requested() const;
+	// Bit 2 distinguishes a full four-byte buffer from an empty one.
+	bool write_requested() const { return !m_bus_request_cb.isnull() && (m_buffer_read != (m_src[0] & 7)); }
 	u32 source_address() const;
 	u8 burst_length() const;
 	void accept_read(u32 address, u8 lanes);

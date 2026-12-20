@@ -13,25 +13,75 @@
 
 #include "emu.h"
 #include "superxavix.h"
+#include "xavix_bus_timing.h"
 
 #include <algorithm>
+#include <array>
 #include <iterator>
 
 DEFINE_DEVICE_TYPE(SUPERXAVIX, superxavix_device, "superxavix", "SuperXaviX (SSD 2002)")
 
 superxavix_device::superxavix_device(const machine_config &mconfig, const char *tag, device_t *owner, uint32_t clock) :
 	xavix2000_device(mconfig, SUPERXAVIX, tag, owner, clock),
-	m_memory_control_cb(*this, 0),
-	m_bus_grant_cb(*this),
+	m_slice_start_cb(*this),
+	m_internal_update_cb(*this),
+	m_slice_end_cb(*this),
+	m_next_event(~u64(0)),
+	m_clock_end(0),
+	m_cycle_end(0),
+	m_local_events(false),
+	m_memory_control_cb(*this),
+	m_internal_grant_cb(*this),
+	m_external_grant_cb(*this),
 	m_burst_clocks_cb(*this)
 {
 }
 
+void superxavix_device::execute_run()
+{
+	u64 start = ~u64(0);
+	m_slice_start_cb(start, m_next_event);
+	m_cycle_end = total_cycles() + m_icount;
+	m_local_events = start != ~u64(0);
+	m_clock_end = m_local_events ? start + m_icount : m_cycle_end;
+	xavix2000_device::execute_run();
+	if (m_local_events)
+	{
+		m_local_events = false;
+
+		// A callback can shorten the slice. Use the actual stopping point.
+		u64 const now = m_clock_end - (m_cycle_end - total_cycles());
+		m_slice_end_cb(now);
+		m_next_event = ~u64(0);
+	}
+	m_cycle_end = 0;
+}
+
+inline bool superxavix_device::sync_events()
+{
+	if (m_local_events && m_icount > 0 && m_next_event <= m_clock_end - m_icount)
+	{
+		m_next_event = m_internal_update_cb(m_clock_end - m_icount);
+		if (m_icount <= 0)
+		{
+			defer_access();
+			return false;
+		}
+	}
+	return true;
+}
+
 void superxavix_device::device_start()
 {
+	m_slice_start_cb.resolve_safe(true);
+	m_internal_update_cb.resolve();
+	m_slice_end_cb.resolve();
+
 	m_mintf = std::make_unique<mi_superxavix>(*this);
 	xavix2000_device::device_start();
-	m_bus_grant_cb.resolve();
+	m_memory_control_cb.resolve_safe(0);
+	m_internal_grant_cb.resolve();
+	m_external_grant_cb.resolve();
 	m_burst_clocks_cb.resolve();
 	save_item(NAME(m_instruction_tag));
 	save_item(NAME(m_instruction_cache));
@@ -91,7 +141,23 @@ u32 superxavix_device::execute_max_cycles() const noexcept
 
 bool superxavix_device::wait_for_cycle(u64 cycle)
 {
-	u64 const now = total_cycles();
+	u64 now = active_cycle();
+	while (cycle > now && m_local_events && m_icount > 0 && m_next_event < m_clock_end)
+	{
+		u64 const start = m_clock_end - m_icount;
+		u64 const distance = std::max(m_next_event, start) - start;
+		if (distance > cycle - now)
+			break;
+		m_icount -= distance;
+		now += distance;
+		// This deadline is inside the slice and has now been reached.
+		m_next_event = m_internal_update_cb(start + distance);
+		if (m_icount <= 0)
+		{
+			defer_access();
+			return true;
+		}
+	}
 	return cycle > now && access_before_time(cycle, now);
 }
 
@@ -111,35 +177,28 @@ u8 superxavix_device::raw_instruction(u32 address)
 	return m_mintf->m_cprogram.read_interruptible(address);
 }
 
-u32 superxavix_device::burst_cycles(u32 address, u32 next) const
-{
-	u32 const page = BIT(m_bus_control, 4, 2);
-	u32 const mask = page ? util::make_bitmask<u32>(page + 1) : 0;
-	return (mask && !((address ^ next) & ~mask)) ? page_cycles(m_bus_control) : access_cycles(m_bus_control);
-}
-
 u8 superxavix_device::memory_control(u32 address)
 {
-	u32 const region = BIT(address, 21, 2);
-	return m_memory_control_cb(region < 2 ? 0 : region - 1);
+	return m_memory_control_cb(xavix_bus_timing::fixed_region(address));
 }
 
 u32 superxavix_device::continue_burst(u32 next)
 {
-	u32 const clocks = burst_cycles(m_bus_address, next);
+	xavix_bus_timing const timing(m_bus_control);
+	u32 const clocks = timing.burst_clocks(m_bus_address, next);
 	if (m_burst_clocks_cb.isnull())
 		return clocks;
 
 	// A data miss can take a single interposed transfer while an
 	// instruction fill is in progress. Keep the two buffers independent.
-	bool const request = m_access_kind == access_kind::DATA && !m_access_started && !internal_address(m_access_address)
+	bool const request = m_access_kind == access_kind::DATA && !m_access_started && xavix_bus_timing::external_access(m_access_address)
 			&& !(m_data_tag == (m_access_address & ~1U) && BIT(m_data_valid, m_access_address & 1));
-	u8 const control = request ? memory_control(m_access_address) : 0;
-	u32 data_clocks = request ? access_cycles(control) : 0;
-	u32 const delay = m_burst_clocks_cb(clocks, access_cycles(m_bus_control), data_clocks);
+	xavix_bus_timing const data_timing(request ? memory_control(m_access_address) : 0);
+	u32 data_clocks = request ? data_timing.access_clocks() : 0;
+	u32 const delay = m_burst_clocks_cb(clocks, timing.access_clocks(), data_clocks);
 	if (data_clocks)
 	{
-		m_data_lanes = BIT(control, 0) ? 3 : (1U << BIT(m_access_address, 0));
+		m_data_lanes = data_timing.lane_mask(m_access_address);
 		m_access_cycle = m_bus_cycle + data_clocks + 1;
 		m_access_started = true;
 	}
@@ -159,7 +218,8 @@ bool superxavix_device::advance_external_bus(u64 cycle)
 			continue;
 		}
 
-		u32 const lanes = BIT(m_bus_control, 0) ? 3 : (1U << BIT(m_bus_address, 0));
+		xavix_bus_timing const timing(m_bus_control);
+		u32 const lanes = timing.lane_mask(m_bus_address);
 		for (u32 lane = 0; lane != 2; ++lane)
 		{
 			if (BIT(lanes, lane) && !BIT(m_bus_lanes, lane))
@@ -203,7 +263,7 @@ bool superxavix_device::advance_external_bus(u64 cycle)
 			m_data_valid |= lanes;
 		}
 
-		u32 const count = transfer_bytes(m_bus_address);
+		u32 const count = timing.transfer_bytes(m_bus_address);
 		if (m_bus_remaining <= count)
 		{
 			m_bus_kind = access_kind::NONE;
@@ -222,20 +282,24 @@ bool superxavix_device::advance_external_bus(u64 cycle)
 	return true;
 }
 
-u32 superxavix_device::wait_for_grant(u32 clocks)
+inline ATTR_FORCE_INLINE u32 superxavix_device::wait_for_grant(u32 clocks)
 {
 	for (;;)
 	{
-		// A negative result gives the earliest retry while another
-		// client owns the bus. Earlier timer events still end the slice.
-		s32 const granted = m_bus_grant_cb(m_access_kind == access_kind::INSTRUCTION,
-				m_access_kind == access_kind::WRITE, clocks, access_cycles(m_bus_control));
+		// A negative result gives the earliest retry. A released
+		// external bus must wait for the scheduler to return the pins.
+		u64 const now = execution_clock();
+		s32 const granted = clocks
+				? m_external_grant_cb(m_access_kind == access_kind::WRITE, clocks, xavix_bus_timing(m_bus_control).access_clocks(), now)
+				: s32(m_internal_grant_cb(now));
 		if (granted > 0)
 			return granted;
 		// An outstanding external burst can progress while an internal request waits.
-		if (m_bus_kind != access_kind::NONE && !advance_external_bus(total_cycles()))
+		if (m_bus_kind != access_kind::NONE && m_bus_cycle <= active_cycle() && !advance_external_bus(active_cycle()))
 			return 0;
-		if (wait_for_cycle(total_cycles() + (granted ? -granted : 1)))
+		// wait_for_cycle services intervening peripheral events.
+		u32 const delay = granted ? -granted : 1;
+		if (wait_for_cycle(active_cycle() + delay))
 			return 0;
 	}
 }
@@ -246,21 +310,22 @@ bool superxavix_device::start_external_access()
 	u8 bytes = (instruction && m_instruction_burst) ? 4 - (m_access_address & 3) : 1;
 	u64 grant = std::max(m_access_start + 1,
 			m_bus_available + ((m_bus_last_kind == access_kind::INSTRUCTION && instruction) ? 1 : 0));
-	if (!m_bus_grant_cb.isnull() && wait_for_cycle(grant - 1))
+	if (!m_external_grant_cb.isnull() && grant > active_cycle() + 1 && wait_for_cycle(grant - 1))
 		return false;
 
 	m_bus_control = memory_control(m_access_address);
-	if (!m_bus_grant_cb.isnull())
+	xavix_bus_timing const timing(m_bus_control);
+	if (!m_external_grant_cb.isnull())
 	{
 		// Request the bus one clock ahead of the first beat so an arriving
 		// CPU request competes with DMA on the same edge. Returning the data
 		// costs the CPU another clock but leaves the external bus free.
-		u32 clocks = access_cycles(m_bus_control);
+		u32 clocks = timing.access_clocks();
 		u32 address = m_access_address;
-		while (address + transfer_bytes(address) < m_access_address + bytes)
+		while (address + timing.transfer_bytes(address) < m_access_address + bytes)
 		{
-			u32 const next = address + transfer_bytes(address);
-			clocks += burst_cycles(address, next);
+			u32 const next = address + timing.transfer_bytes(address);
+			clocks += timing.burst_clocks(address, next);
 			address = next;
 		}
 		u32 const granted = wait_for_grant(clocks);
@@ -268,7 +333,7 @@ bool superxavix_device::start_external_access()
 			return false;
 		if (granted < clocks)
 			bytes = 1;
-		grant = total_cycles() + 1;
+		grant = active_cycle() + 1;
 	}
 
 	m_bus_address = m_access_address;
@@ -276,7 +341,7 @@ bool superxavix_device::start_external_access()
 	m_bus_remaining = bytes;
 	m_bus_lanes = 0;
 	m_bus_write_data = m_access_data;
-	m_bus_cycle = grant + access_cycles(m_bus_control) - 1;
+	m_bus_cycle = grant + timing.access_clocks() - 1;
 	m_bus_available = m_bus_cycle + 1;
 	m_access_started = true;
 	if (instruction)
@@ -301,48 +366,67 @@ bool superxavix_device::start_external_access()
 
 u8 superxavix_device::memory_access(u32 address, access_kind kind, u8 data)
 {
+	if (!sync_events())
+		return 0;
 	address &= 0xffffff;
+	bool const internal = !xavix_bus_timing::external_access(address);
 	if (m_access_kind == access_kind::NONE)
 	{
 		m_access_kind = kind;
 		m_access_address = address;
-		m_access_start = total_cycles();
 		m_access_data = data;
 		m_access_started = false;
+		if (!internal)
+			m_access_start = active_cycle();
 		observe_address(address);
 	}
 	assert(m_access_kind == kind && m_access_address == address);
 
-	if (internal_address(address) && !m_access_started)
+	if (internal)
 	{
-		if (!m_bus_grant_cb.isnull() && !wait_for_grant(0))
-			return 0;
-		m_access_cycle = total_cycles() + 1;
-		m_access_started = true;
+		bool const new_request = !m_access_started;
+		if (new_request)
+		{
+			if (!m_internal_grant_cb.isnull() && !wait_for_grant(0))
+				return 0;
+			m_access_cycle = active_cycle() + 1;
+			m_access_started = true;
+		}
+
+		// A fresh grant returns data one clock later. Resumed accesses
+		// and overlapping external transfers still need the full wait.
+		if (new_request && m_bus_kind == access_kind::NONE && m_icount > 1 && m_cycle_end)
+		{
+			--m_icount;
+			if (!sync_events())
+				return 0;
+		}
+		else
+		{
+			if (m_bus_kind != access_kind::NONE && m_bus_cycle <= active_cycle() && !advance_external_bus(active_cycle()))
+				return 0;
+			if (wait_for_cycle(m_access_cycle))
+				return 0;
+			if (m_bus_kind != access_kind::NONE && m_bus_cycle <= active_cycle() && !advance_external_bus(active_cycle()))
+				return 0;
+		}
+
+		u8 result = 0;
+		if (kind == access_kind::INSTRUCTION)
+			result = raw_instruction(address);
+		else if (kind == access_kind::WRITE)
+			write_banked_data_raw(address, m_access_data);
+		else
+			result = read_banked_data_raw(address);
+		if (!access_to_be_redone_noclear())
+			m_access_kind = access_kind::NONE;
+		return result;
 	}
 
 	for (;;)
 	{
-		if (m_bus_kind != access_kind::NONE && !advance_external_bus(total_cycles()))
+		if (m_bus_kind != access_kind::NONE && m_bus_cycle <= active_cycle() && !advance_external_bus(active_cycle()))
 			return 0;
-		if (internal_address(address))
-		{
-			if (wait_for_cycle(m_access_cycle))
-				return 0;
-			if (m_bus_kind != access_kind::NONE && !advance_external_bus(total_cycles()))
-				return 0;
-			u8 result = 0;
-			if (kind == access_kind::WRITE)
-				write_banked_data_raw(address, m_access_data);
-			else if (kind == access_kind::INSTRUCTION)
-				result = raw_instruction(address);
-			else
-				result = read_banked_data_raw(address);
-			if (!access_to_be_redone_noclear())
-				m_access_kind = access_kind::NONE;
-			return result;
-		}
-
 		if (m_data_lanes)
 		{
 			if (wait_for_cycle(m_access_cycle))
@@ -390,13 +474,19 @@ u8 superxavix_device::memory_access(u32 address, access_kind kind, u8 data)
 		if (!m_access_started && m_bus_kind == access_kind::NONE && !start_external_access())
 			return 0;
 		u64 const next = kind == access_kind::WRITE && m_access_started ? m_access_cycle : m_bus_cycle;
-		if (wait_for_cycle(next))
+		u64 const now = active_cycle();
+		if (m_local_events && next > now && m_icount > 0 && next - now < u32(m_icount)
+				&& m_next_event > m_clock_end - m_icount + (next - now))
+			m_icount -= next - now;
+		else if (next > now && wait_for_cycle(next))
 			return 0;
 	}
 }
 
 u8 superxavix_device::read_vector(bool nmi, bool low)
 {
+	if (!sync_events())
+		return 0;
 	// DMA can change the vector selection while the CPU is waiting.
 	// Retry the outstanding byte on the bus it originally requested.
 	if (m_access_kind != access_kind::NONE)
@@ -409,9 +499,11 @@ u8 superxavix_device::read_vector(bool nmi, bool low)
 
 void superxavix_device::read_idle(u32 address)
 {
+	if (!sync_events())
+		return;
 	observe_address(address);
 	if (m_bus_kind != access_kind::NONE)
-		advance_external_bus(total_cycles());
+		advance_external_bus(active_cycle());
 }
 
 u8 superxavix_device::mi_superxavix::read_sync(u16 address)

@@ -89,9 +89,10 @@ protected:
 	virtual void device_start() override ATTR_COLD;
 	virtual void device_reset() override ATTR_COLD;
 
+	void program_map(address_map &map) ATTR_COLD;
 	void xavix_lowbus_map(address_map &map) ATTR_COLD;
 	u8 read_external_data(offs_t address) { return m_external_data_read_cb(address); }
-	u8 external_read_clocks(offs_t address, u8 overhead);
+	u8 external_access_clocks(offs_t address);
 	void configure_common(machine_config &config, xavix_generation generation) ATTR_COLD;
 	virtual void configure_io(machine_config &config) ATTR_COLD;
 
@@ -106,19 +107,16 @@ protected:
 	required_device<xavix_timer_device> m_timer;
 	required_device<xavix_dma_device> m_dma;
 	required_device<xavix_video_device> m_video;
+	required_shared_ptr<u8> m_mainram;
 
 private:
 	static constexpr u32 BACKUP_RAM_SIZE = 0x1000;
 
-	void xavix_map(address_map &map) ATTR_COLD;
 	void xavix_extbus_map(address_map &map) ATTR_COLD;
-	// High banks are external throughout the 64 KiB window; low banks split at 0x8000.
-	static bool external_access(u32 address) { return BIT(address, 23) || BIT(address, 15); }
 	u8 code_r(offs_t address);
-	u8 cpu_external_data(u8 clocks, u8 data);
+	void program_ram_w(offs_t offset, u8 data);
 	u8 sample_external_data(u8 clocks, u8 data);
 	u8 dma_source_r(offs_t address);
-	void program_ram_w(offs_t offset, u8 data);
 	u8 read_low_bus_bypass(u32 address);
 	TIMER_CALLBACK_MEMBER(reset_changed);
 	u8 lightgun_r(offs_t offset);
@@ -131,7 +129,8 @@ private:
 	void external_map_ctrl_w(u8 data);
 	void refresh_external_bus_ctrl();
 	u8 sound_data_r(offs_t address);
-	u8 cpu_bus_access(u32 address, u8 read_clocks, u8 data);
+	u8 cpu_bus_read(u32 address, u8 &data);
+	u8 cpu_bus_write(u32 address, u8 data);
 	u8 sleep_ctrl_r();
 	void sleep_ctrl_w(u8 data);
 	u8 power_status_r();
@@ -145,7 +144,6 @@ private:
 	void schedule_watchdog();
 	TIMER_CALLBACK_MEMBER(watchdog_expired);
 
-	required_shared_ptr<u8> m_mainram;
 	devcb_read8 m_lightgun_read_cb;
 	devcb_read8 m_power_read_cb;
 	device_delegate<void ()> m_power_off_cb;
@@ -182,12 +180,16 @@ protected:
 
 	// device_t implementation
 	virtual void device_add_mconfig(machine_config &config) override ATTR_COLD;
+
+private:
+	u8 cpu_bus_read(u32 address, u8 &data);
 };
 
 class superxavix_soc_device : public xavix2000_soc_device
 {
 public:
 	superxavix_soc_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock);
+	void set_local_scheduling(bool enabled) { m_local_scheduling = enabled; }
 	template <u32 Port> auto pio_input_callback() { return m_pio.lookup()->input_callback<Port>(); }
 	template <u32 Port> auto pio_output_callback() { return m_pio.lookup()->output_callback<Port>(); }
 	void set_pio_input_mask(u32 port, u8 mask) { m_pio->set_input_mask(port, mask); }
@@ -212,9 +214,19 @@ protected:
 	virtual void configure_io(machine_config &config) override ATTR_COLD;
 
 private:
+	u64 peripheral_clock(device_t const &source) const;
+	u64 shared_clock() const;
+	u64 next_update() const;
+	bool slice_start(u64 &start, u64 &deadline);
+	void slice_end(u64 now);
+	u64 request_update(u64 when);
+	u64 internal_update(u64 now);
+	void schedule_wakeup(u64 when);
+	TIMER_CALLBACK_MEMBER(peripheral_wakeup);
+
 	void superxavix_lowbus_map(address_map &map) ATTR_COLD;
 	u8 version_r();
-	u8 cpu_memory_control_r(offs_t offset);
+	u8 memory_control_r(offs_t offset);
 	u8 instruction_burst_ctrl_r();
 	void instruction_burst_ctrl_w(u8 data);
 	template <u32 Region> u8 external_legacy_access_ctrl_r();
@@ -226,6 +238,11 @@ private:
 
 	required_device<superxavix_pio_device> m_pio;
 	required_device<superxavix_plotter_device> m_plotter;
+	emu_timer *m_wakeup;
+	u64 m_order;
+	u64 m_dispatch_clock;
+	bool m_local_scheduling;
+
 	std::array<u8, 3> m_external_region_access_ctrl;
 	u8 m_instruction_burst_ctrl;
 	std::array<u8, 2> m_output_clock_regs;

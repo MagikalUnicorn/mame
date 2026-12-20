@@ -14,7 +14,7 @@
     and ROM, with and without sprite, display and sound activity.
     XaviX2000 retains the approximate four clocks per phase.
 
-    Super XaviX fetches up to four bytes at a time. The internal bus
+    SuperXaviX fetches up to four bytes at a time. The internal bus
     drains the buffer independently, even after the last source read
     has signalled completion.
 
@@ -25,6 +25,8 @@
 
 #include "emu.h"
 #include "xavix_dma.h"
+
+#include "xavix_soc.h"
 
 #include "util/multibyte.h"
 
@@ -124,7 +126,7 @@ void xavix_dma_device::ctrl_w(u8 data)
 		m_ctrl &= ~0x80;
 		if (m_completion_timer && m_completion_timer->enabled())
 		{
-			// On Super XaviX the completion timer must still clear Run.
+			// On SuperXaviX the completion timer must still clear Run.
 			if (m_bus_request_cb.isnull())
 				m_completion_timer->enable(false);
 			else
@@ -222,12 +224,6 @@ bool xavix_dma_device::read_requested() const
 	return !m_bus_request_cb.isnull() && active() && !write_requested() && get_u16le(m_len.data()) && !m_completion_timer->enabled();
 }
 
-bool xavix_dma_device::write_requested() const
-{
-	// Bit 2 distinguishes a full four-byte buffer from an empty one.
-	return !m_bus_request_cb.isnull() && (m_buffer_read != (m_src[0] & 7));
-}
-
 u8 xavix_dma_device::burst_length() const
 {
 	return std::min<u16>(get_u16le(m_len.data()), 4 - (m_src[0] & 3));
@@ -284,7 +280,7 @@ std::optional<xavix_dma_device::transfer> xavix_dma_device::pending_transfer() c
 		return std::nullopt;
 
 	// Round the time to the next source read or destination write to the nearest master clock.
-	int const clocks = (attotime_to_clocks(m_transfer_timer->remaining() * 2) + 1) / 2;
+	int const clocks = xavix_soc_device::rounded_master_clocks(*this, m_transfer_timer->remaining());
 	return transfer{ source_address(), clocks, bool(m_transfer_timer->param()) };
 }
 

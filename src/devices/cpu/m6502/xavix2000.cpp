@@ -63,6 +63,12 @@ void xavix2000_device::device_reset()
 	m_pb = 0;
 }
 
+u32 xavix2000_device::execute_max_cycles() const noexcept
+{
+	// A XaviX2000 external read can take up to eight master clocks.
+	return m6502_device::execute_max_cycles() * (8 / CLOCK_DIVIDER);
+}
+
 std::unique_ptr<util::disasm_interface> xavix2000_device::create_disassembler()
 {
 	return std::make_unique<xavix2000_disassembler>();

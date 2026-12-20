@@ -116,6 +116,7 @@
 void superxavix_state::superxavix(machine_config &config)
 {
 	m_soc = SUPERXAVIX_SOC(config, m_super_soc, NTSC_MASTER_CLOCK);
+	m_super_soc->set_local_scheduling(true);
 	configure_board(config);
 	m_super_soc->set_graphics_read_callback(*this, FUNC(superxavix_state::read_graphics_byte));
 	m_super_soc->set_bitmap_read_callback(*this, FUNC(superxavix_state::read_bitmap_byte));
@@ -741,6 +742,7 @@ void superxavix_xavbassf_state::superxavix_xavbassf(machine_config &config)
 	m_fishing_tackle->radio().set_peer(m_fishing_cart_mcu->radio());
 
 	// Allow the console and cartridge MCU to observe each other's GPIO handshakes.
+	m_super_soc->set_local_scheduling(false);
 	config.set_maximum_quantum(attotime::from_usec(10));
 }
 

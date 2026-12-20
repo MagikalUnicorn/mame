@@ -27,6 +27,7 @@ protected:
 
 	virtual void device_start() override ATTR_COLD;
 	virtual void device_reset() override ATTR_COLD;
+	virtual u32 execute_max_cycles() const noexcept override;
 	virtual void state_string_export(const device_state_entry &entry, std::string &str) const override;
 	virtual void state_import(const device_state_entry &entry) override;
 

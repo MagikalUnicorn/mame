@@ -24,6 +24,7 @@
 #include "emu.h"
 #include "xavix_video.h"
 
+#include "cpu/m6502/xavix_bus_timing.h"
 #include "drawgfx.h"
 
 #include "util/multibyte.h"
@@ -776,7 +777,7 @@ u32 xavix_video_device::tile_data::external_bytes(int line, int x, bool wrap, fe
 		offs_t address = 0;
 		for (int j = 0; j < bpp; ++j)
 		{
-			if (BIT(first + j, 23) || BIT(first + j, 15))
+			if (xavix_bus_timing::external_access(first + j))
 			{
 				++bytes;
 				if (!address)
@@ -793,31 +794,21 @@ u32 xavix_video_device::tile_data::external_bytes(int line, int x, bool wrap, fe
 	return bytes;
 }
 
-auto xavix_video_device::scanline_fetches(int ahead) const -> fetch_demand
+template <typename Visitor>
+std::array<u32, 2> xavix_video_device::scanline_graphics(int line, Visitor &&visit) const
 {
-	// Sample the original XaviX display list at each scanline, even on skipped
-	// fields. The second half of the fetch window looks into the next line.
-	fetch_demand result{};
-	int const line = screen().vpos() + ahead;
 	int const y = line + picture_offset().second;
 	if ((y < PICTURE_FIRST_ROW) || (y >= PICTURE_END_ROW))
-		return result;
+		return {};
 
-	// TODO: Measure inline header traffic and the fetch phase within the line.
+	// Count the same rows on skipped fields without drawing the picture.
+	std::array<u32, 2> maps;
 	for (int layer = 0; layer < 2; ++layer)
 	{
-		u32 const map_reads = for_each_tile(layer, line, line, [&result] (tile_data const &tile, int x, int, int row, bool)
+		maps[layer] = for_each_tile(layer, line, line, [&visit] (tile_data const &tile, int x, int, int row, bool)
 		{
-			u32 const bytes = tile.external_bytes(row, x, true, result.graphics);
-			if (bytes)
-			{
-				result.tile_bytes += bytes;
-				++result.tile_rows;
-			}
+			visit(tile, x, row, false);
 		});
-		// Two equally sized maps slow CPU RAM accesses as much as one.
-		// Assume their fetch slots overlap when the sizes differ.
-		result.map_reads = std::max(result.map_reads, map_reads);
 	}
 
 	for (int i = 0; i < SPRITE_COUNT; ++i)
@@ -832,11 +823,76 @@ auto xavix_video_device::scanline_fetches(int ahead) const -> fetch_demand
 		if ((row < 0) || (row >= sprite.tile.height) || (sprite.x + sprite.tile.width <= 0) || (sprite.x >= TILEMAP_WRAP_WIDTH))
 			continue;
 
-		u32 const bytes = sprite.tile.external_bytes(row, sprite.x, false, result.graphics);
-		if (bytes)
+		visit(sprite.tile, sprite.x, row, true);
+	}
+	return maps;
+}
+
+auto xavix_video_device::scanline_fetches(int ahead) const -> fetch_demand
+{
+	// TODO: Measure inline header traffic and the fetch phase within the line.
+	fetch_demand result{};
+	auto const maps = scanline_graphics(screen().vpos() + ahead, [&result] (tile_data const &tile, int x, int row, bool sprite)
+	{
+		u32 const bytes = tile.external_bytes(row, x, !sprite, result.graphics);
+		if (!bytes)
+			return;
+		if (sprite)
 		{
 			result.sprite_bytes += bytes;
 			++result.sprite_rows;
+		}
+		else
+		{
+			result.tile_bytes += bytes;
+			++result.tile_rows;
+		}
+	});
+	// Two equally sized maps slow CPU RAM accesses as much as one.
+	// Assume their fetch slots overlap when the sizes differ.
+	result.map_reads = std::max(maps[0], maps[1]);
+	return result;
+}
+
+auto superxavix_video_device::display_reads() -> display_demand
+{
+	display_demand result{};
+	auto const count = [&result] (u32 address, u32 bytes, bool external)
+	{
+		if (external)
+		{
+			u8 const region = xavix_bus_timing::fixed_region(address);
+			result.bytes[region] += bytes;
+			result.bursts[region] += (bytes + 7) / 8;
+		}
+		else
+			result.internal += bytes;
+	};
+
+	// Reading a mapped tile plane to estimate demand must be passive.
+	auto const dis = machine().disable_side_effects();
+	int const line = screen().vpos();
+	auto const maps = scanline_graphics(line - render_offset().second, [&count] (tile_data const &tile, int, int row, bool)
+	{
+		u32 const address = tile.row_address(row);
+		count(address, tile.width * tile.bpp / 8, xavix_bus_timing::external_access(address));
+	});
+	result.internal += maps[0] + maps[1];
+
+	u8 const mode = m_bitmap_params[BITMAP_CTRL];
+	if (BIT(mode, 0))
+	{
+		update_bitmap_rows(line);
+		bitmap_row const &row = m_bitmap_rows[line];
+		u32 const left = get_u16le(&m_bitmap_params[BITMAP_ADDRESS_LEFT]);
+		u32 const right = get_u16le(&m_bitmap_params[BITMAP_ADDRESS_RIGHT]);
+		int const width = get_u16le(&m_bitmap_params[BITMAP_RIGHT]) - get_u16le(&m_bitmap_params[BITMAP_LEFT]);
+		if (row.enabled && right > left && width > 0)
+		{
+			u32 const base = u32(get_u16le(&m_bitmap_params[BITMAP_BASE])) << 11;
+			u32 const address = (base + row.offset + left) & 0x07ffffff;
+			u32 const bytes = (width * (BIT(mode, 1, 3) + 1) + 7) / 8;
+			count(address, std::min(right - left, bytes), address >= 0x8000);
 		}
 	}
 	return result;

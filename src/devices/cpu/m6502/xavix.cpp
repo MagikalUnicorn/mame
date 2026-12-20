@@ -24,6 +24,7 @@
 
 #include "emu.h"
 #include "xavix.h"
+#include "xavix_bus_timing.h"
 #include "xavixd.h"
 
 #include <algorithm>
@@ -44,10 +45,9 @@ xavix_device::xavix_device(const machine_config &mconfig, device_type type, cons
 	m_interrupt_vector_callback(*this),
 	m_use_separate_codebank_stack(use_separate_codebank_stack),
 	m_clock_divider(clock_divider),
-	m_external_read_clocks_cb(*this, 0),
-	m_external_data_cb(*this),
-	m_bus_access_cb(*this),
-	m_lowbus_wait_cb(*this, 0)
+	m_bus_read_cb(*this),
+	m_bus_write_cb(*this),
+	m_write_wait_cb(*this, 0)
 {
 	m_program_config.m_addr_width = 24;
 	m_program_config.m_logaddr_width = 24;
@@ -91,8 +91,8 @@ void xavix_device::device_start()
 
 	// bind delegates
 	m_interrupt_vector_callback.resolve();
-	m_external_data_cb.resolve();
-	m_bus_access_cb.resolve();
+	m_bus_read_cb.resolve();
+	m_bus_write_cb.resolve();
 
 	init();
 
@@ -109,7 +109,7 @@ void xavix_device::device_start()
 		save_item(NAME(m_codebank_stack));
 		save_item(NAME(m_codebank_stack_pointer));
 	}
-	if (!m_external_read_clocks_cb.isunset() || !m_lowbus_wait_cb.isunset())
+	if (!m_bus_read_cb.isnull() || !m_write_wait_cb.isunset())
 		save_item(NAME(m_external_clock_remainder));
 }
 
@@ -143,9 +143,9 @@ offs_t xavix_device::pc_to_external(u16 pc)
 u32 xavix_device::execute_max_cycles() const noexcept
 {
 	// The longest original XaviX read takes ten clocks before contention.
-	// Allow for the fraction carried from the previous access. XaviX2000 uses 8/2.
+	// Allow for the fraction carried from the previous access.
 	u32 const cycles = (10 * MAX_READ_STRETCH + CLOCK_DIVIDER - 1) / CLOCK_DIVIDER;
-	return m6502_device::execute_max_cycles() * (m_bus_access_cb.isnull() ? 4 : cycles);
+	return m6502_device::execute_max_cycles() * cycles;
 }
 
 void xavix_device::write_codebank_stack(uint32_t addr, uint8_t data)
@@ -205,35 +205,16 @@ uint8_t xavix_device::read_banked_data(uint32_t addr)
 
 uint8_t xavix_device::read_banked_data_raw(uint32_t addr)
 {
-	return read_banked_data_raw(BIT(addr, 16, 8), addr & 0xffff);
-}
+	if (xavix_bus_timing::external_access(addr))
+		return m_extbus.read_interruptible(addr & m_data_address_mask);
 
-inline uint8_t xavix_device::read_banked_data_raw(uint8_t databank, uint16_t adr)
-{
-	if (databank < 0x80)
-	{
-		if (adr < 0x8000)
-		{
-			if (adr == 0xfe && (!m_full_bank_register_decode || databank == 0))
-			{
-				return m_codebank;
-			}
-			else if (adr == 0xff && (!m_full_bank_register_decode || databank == 0))
-			{
-				return m_databank;
-			}
-
-			return m_lowbus.read_interruptible(adr);
-		}
-		else
-		{
-			return m_extbus.read_interruptible(((databank << 16) | adr) & m_data_address_mask);
-		}
-	}
-	else
-	{
-		return m_extbus.read_interruptible(((databank << 16) | adr) & m_data_address_mask);
-	}
+	u16 const offset = u16(addr);
+	bool const bank_registers = !m_full_bank_register_decode || !BIT(addr, 16, 8);
+	if (offset == 0xfe && bank_registers)
+		return m_codebank;
+	if (offset == 0xff && bank_registers)
+		return m_databank;
+	return m_lowbus.read_interruptible(offset);
 }
 
 // data reads
@@ -262,18 +243,10 @@ u8 xavix_device::read_interrupt_vector(u16 address)
 
 u8 xavix_device::finish_read(u32 address, u8 data)
 {
-	if (machine().side_effects_disabled() || access_to_be_redone_noclear())
+	if (m_bus_read_cb.isnull() || machine().side_effects_disabled() || access_to_be_redone_noclear())
 		return data;
 
-	u8 const clocks = m_external_read_clocks_cb(address);
-	if (clocks && !m_external_data_cb.isnull())
-		data = m_external_data_cb(clocks, data);
-
-	u8 wait = m_bus_access_cb.isnull() ? 0 : m_bus_access_cb(address, clocks, data);
-	if (clocks > m_clock_divider)
-		wait += clocks - m_clock_divider;
-	else if (!clocks && !wait && m_lowbus_wait_cb())
-		wait = 1;
+	u8 const wait = m_bus_read_cb(address, data);
 	if (wait)
 		add_wait_clocks(wait);
 	return data;
@@ -316,7 +289,20 @@ void xavix_device::write_banked_data(uint32_t addr, uint8_t val)
 
 void xavix_device::write_banked_data_raw(uint32_t addr, uint8_t val)
 {
-	write_banked_data_raw(BIT(addr, 16, 8), addr & 0xffff, val);
+	if (xavix_bus_timing::external_access(addr))
+	{
+		m_extbus.write_interruptible(addr & m_data_address_mask, val);
+		return;
+	}
+
+	u16 const offset = u16(addr);
+	bool const bank_registers = !m_full_bank_register_decode || !BIT(addr, 16, 8);
+	if (offset == 0xfe && bank_registers)
+		m_codebank = val;
+	else if (offset == 0xff && bank_registers)
+		m_databank = val;
+	else
+		m_lowbus.write_interruptible(offset, val);
 }
 
 uint8_t xavix_device::read_stack(uint32_t addr)
@@ -345,36 +331,6 @@ void xavix_device::write_zeropage(uint32_t addr, uint8_t val)
 
 
 // data writes
-inline void xavix_device::write_banked_data_raw(uint8_t databank, uint16_t adr, uint8_t val)
-{
-	if (databank < 0x80)
-	{
-		if (adr < 0x8000)
-		{
-			if (adr == 0xfe && (!m_full_bank_register_decode || databank == 0))
-			{
-				m_codebank = val;
-				return;
-			}
-			else if (adr == 0xff && (!m_full_bank_register_decode || databank == 0))
-			{
-				m_databank = val;
-				return;
-			}
-
-			m_lowbus.write_interruptible(adr, val);
-		}
-		else
-		{
-			m_extbus.write_interruptible(((databank << 16) | adr) & m_data_address_mask, val);
-		}
-	}
-	else
-	{
-		m_extbus.write_interruptible(((databank << 16) | adr) & m_data_address_mask, val);
-	}
-}
-
 void xavix_device::mi_xavix::write(uint16_t adr, uint8_t val)
 {
 	uint8_t databank = m_base->databank();
@@ -384,12 +340,12 @@ void xavix_device::mi_xavix::write(uint16_t adr, uint8_t val)
 void xavix_device::mi_xavix::write_banked(uint32_t adr, uint8_t val)
 {
 	// Sample before the write, which can itself start sprite DMA.
-	bool const wait = !BIT(adr, 23) && !BIT(adr, 15) && m_base->m_lowbus_wait_cb();
+	bool const wait = !xavix_bus_timing::external_access(adr) && m_base->m_write_wait_cb();
 	m_base->write_banked_data_raw(adr, val);
 	if (m_base->machine().side_effects_disabled() || m_base->access_to_be_redone_noclear())
 		return;
 
-	u8 const extra = m_base->m_bus_access_cb.isnull() ? 0 : m_base->m_bus_access_cb(adr, 0, val);
+	u8 const extra = m_base->m_bus_write_cb.isnull() ? 0 : m_base->m_bus_write_cb(adr, val);
 	if (wait || extra)
 		m_base->add_wait_clocks(extra ? extra : 1);
 }

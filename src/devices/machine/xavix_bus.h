@@ -10,6 +10,7 @@
 #include "xavix_video.h"
 
 #include <array>
+#include <utility>
 
 class superxavix_plotter_device;
 class xavix_dma_device;
@@ -20,29 +21,33 @@ class xavix_bus_device : public device_t
 public:
 	xavix_bus_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock, xavix_generation generation = xavix_generation::SUPER_XAVIX);
 
+	template <typename... T> void set_update_callback(T &&... args) { m_update_cb.set(std::forward<T>(args)...); }
+	template <typename... T> void set_clock_callback(T &&... args) { m_clock_cb.set(std::forward<T>(args)...); }
+
+
 	void set_clients(
 			required_device<xavix_video_device> const &video,
 			required_device<xavix_sound_device> const &sound,
 			required_device<xavix_dma_device> const &dma) ATTR_COLD;
 	auto cpu_phase_callback() { return m_cpu_phase_cb.bind(); }
-	auto external_read_clocks_callback() { return m_external_read_clocks_cb.bind(); }
+	auto external_access_clocks_callback() { return m_external_access_clocks_cb.bind(); }
 	auto graphics_read_callback() { return m_graphics_read_cb.bind(); }
 
 	void map(address_map &map) ATTR_COLD;
 
-	// Super XaviX bus clients
+	// SuperXaviX bus clients
 	void set_plotter(required_device<superxavix_plotter_device> const &plotter) ATTR_COLD;
 	void schedule_bus();
-	auto memory_control_callback() { return m_memory_control_cb.bind(); }
-	s32 cpu_grant(bool instruction, bool write, u32 clocks, u32 first);
+	template <typename... T> void set_memory_control_callback(T &&... args) { m_memory_control_cb.set(std::forward<T>(args)...); }
+	bool cpu_internal_grant(u64 now);
+	s32 cpu_external_grant(bool write, u32 clocks, u32 first, u64 now);
 	u32 cpu_burst_clocks(u32 sequential, u32 first, u32 &data_clocks);
 	void sound_request(bool envelope, bool external, u32 address);
-	void video_request(superxavix_video_device::fetch_type type, bool external, u32 address, u8 bytes);
 	void dma_request();
 	void sprite_request();
 
 	int cpu_wait_r() const;
-	u8 cpu_access(bool external, u8 read_clocks);
+	u8 cpu_access(bool external, u8 access_clocks);
 	void before_cpu_read(u8 clocks);
 	u32 dma_read_clocks(offs_t source, bool start);
 	u8 dma_completion_clocks(offs_t source);
@@ -50,6 +55,10 @@ public:
 	void sprite_access();
 	void sound_read(offs_t address, u8 data);
 	void update_bus_demand();
+
+	// SuperXaviX peripheral scheduling
+	std::pair<u64, u64> next_update() const { return { m_update_order ? m_next_grant : ~u64(0), m_update_order }; }
+	void internal_update(u64 now);
 
 protected:
 	virtual void device_start() override ATTR_COLD;
@@ -64,27 +73,47 @@ private:
 	{
 		WAVE = 0x001,
 		ENVELOPE = 0x002,
-		BITMAP = 0x004,
-		PIXEL = 0x008,
+		DISPLAY = 0x008,
 		SPRITE = 0x020,
-		MAP1 = 0x040,
-		MAP2 = 0x080,
 		PLOTTER = 0x100,
 		DMA = 0x200,
 		CPU_DATA = 0x400,
 		CPU_INSTRUCTION = 0x800
 	};
 
-	// Sound, video, plotter, DMA, data and instructions. Sprite and tile map
-	// readers use only the internal bus.
-	static constexpr std::array<u16, 4> VIDEO_CLIENTS = { BITMAP, PIXEL, MAP1, MAP2 };
-	static constexpr u16 INTERNAL_PRIORITY[4] = { 0, 0x1fc, DMA, CPU_DATA | CPU_INSTRUCTION };
-	static constexpr u16 EXTERNAL_PRIORITY[4] = { 0, 0x01c, PLOTTER | DMA, CPU_DATA | CPU_INSTRUCTION };
+	static constexpr u8 VIDEO_PRIORITY = 1;
+	static constexpr u8 CPU_PRIORITY = 3;
+	static constexpr u16 INTERNAL_PRIORITY[4] = { 0, DISPLAY | SPRITE | PLOTTER, DMA, CPU_DATA | CPU_INSTRUCTION };
+	static constexpr u16 EXTERNAL_PRIORITY[4] = { 0, DISPLAY, PLOTTER | DMA, CPU_DATA | CPU_INSTRUCTION };
+
+	// Both buses cycle through two-bit priorities. Original XaviX gates
+	// the table with control bit 0. SuperXaviX always consults it, and
+	// back-to-back grants see the slot preceding the last acknowledgement.
+	template <u32 Slots>
+	struct arbiter
+	{
+		std::array<u8, Slots> select;
+		u8 control;
+		u8 slot;
+		u64 last;
+		u8 display_clocks;
+
+		u32 display_wait(u64 cycle) const
+		{
+			u32 const phase = cycle & (COLUMN_CLOCKS - 1);
+			return phase < display_clocks ? display_clocks - phase : 0;
+		}
+
+		u8 gated_priority() const { return BIT(control, 0) ? select[slot] : 0; }
+		u8 previous_priority() const { return select[(slot - 1) & (Slots - 1)]; }
+		u8 priority(u64 cycle) const { return select[(slot - (cycle == last + 1)) & (Slots - 1)]; }
+		void advance(u32 count = 1) { slot = (slot + count) & (Slots - 1); }
+	};
 
 	static u16 select_request(u16 requests, u8 mode, bool external);
-	u8 internal_priority(u64 cycle) const;
 	TIMER_CALLBACK_MEMBER(bus_scanline);
 	TIMER_CALLBACK_MEMBER(super_bus_tick);
+	bool grant_pending() const { return m_update_order || m_grant_timer->enabled(); }
 	u64 current_clock() const;
 	u16 pending_requests(u16 pending, u64 cycle) const;
 	u16 internal_requests(u64 cycle) const;
@@ -98,21 +127,17 @@ private:
 		u8 control;
 	};
 
-	static u8 access_clocks(u8 control);
-	static u8 next_clocks(u8 control, u32 address, u32 next);
 	u16 external_requests(u64 cycle) const;
 	void begin_transfer(external_transfer &transfer, u16 client, u64 cycle);
 	u8 steal_cycle(u64 cycle);
 	void complete_transfer(external_transfer &transfer, u64 cycle);
 	void service_external(u64 cycle);
 	void arm_bus(u64 now);
-	void request(u16 client, bool external, u32 address, u8 bytes);
-	void complete_request(u16 client, u8 count, u64 cycle);
-	void advance_internal_slot() { m_internal_arbiter_slot = (m_internal_arbiter_slot + 1) & 0x0f; }
+	void complete_sound_read(u16 client);
 	bool dma_pending() const;
 	u8 arbitrate_dma(u8 read_clocks, u8 phase, bool cpu_first);
-	u8 external_wait(u8 clocks, u32 idle);
-	u32 dma_grant(u8 clocks, u8 launch);
+	u8 external_wait(u8 access_clocks, u32 idle);
+	u32 dma_grant(u8 access_clocks, u8 launch);
 	void advance_column();
 	u8 internal_arbiter_select_r(offs_t offset);
 	void internal_arbiter_select_w(offs_t offset, u8 data);
@@ -129,22 +154,22 @@ private:
 	required_device<xavix_dma_device> m_dma;
 	optional_device<superxavix_plotter_device> m_plotter;
 	devcb_read8 m_cpu_phase_cb;
-	devcb_read8 m_external_read_clocks_cb;
+	devcb_read8 m_external_access_clocks_cb;
 	devcb_read8 m_graphics_read_cb;
-	devcb_read8 m_memory_control_cb;
+	device_delegate<u8 (offs_t)> m_memory_control_cb;
 
-	std::array<u8, 16> m_internal_arbiter_select;
-	u8 m_internal_arbiter_ctrl;
-	std::array<u8, 8> m_external_arbiter_select;
-	u8 m_external_arbiter_ctrl;
+	arbiter<16> m_internal;
+	arbiter<8> m_external;
 
 	emu_timer *m_grant_timer;
+	device_delegate<u64 (u64)> m_update_cb;
+	device_delegate<u64 (device_t const &)> m_clock_cb;
+	u64 m_update_order;
 	bool m_dispatching;
 	u64 m_next_grant;
 	u64 m_request_clock;
 	u16 m_new_requests;
 	u64 m_internal_cpu;
-	u64 m_internal_last;
 	u64 m_external_cpu;
 	u64 m_release_end;
 	u64 m_sprite_ready;
@@ -153,13 +178,11 @@ private:
 	u16 m_internal_pending;
 	u16 m_external_pending;
 	u16 m_internal_blocked;
-	u64 m_external_last;
-	std::array<u32, 4> m_request_address;
-	std::array<u8, 4> m_request_bytes;
+	std::array<u32, 2> m_sound_address;
 	external_transfer m_burst;
 	external_transfer m_steal;
 
-	emu_timer *m_bus_timer;
+	emu_timer *m_scanline_timer;
 	u32 m_line_clocks;
 	u32 m_sound_reads;
 	u32 m_line_sound_reads;
@@ -182,10 +205,8 @@ private:
 	std::array<u32, 6> m_sustained_wait;
 	u32 m_internal_phase;
 	u32 m_external_phase;
-	u8 m_external_arbiter_slot;
 	u32 m_row_bytes;
 	u32 m_external_idle;
-	u8 m_internal_arbiter_slot;
 	u8 m_cpu_wait_clocks;
 	bool m_first_dma_byte;
 	u8 m_low_dma_irq_clocks;

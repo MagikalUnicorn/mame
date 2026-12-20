@@ -35,11 +35,10 @@ public:
 	using xavix_interrupt_vector_delegate = device_delegate<int16_t (int source, int low_byte)>;
 
 	template <typename... T> void set_interrupt_vector_callback(T &&... args) { m_interrupt_vector_callback.set(std::forward<T>(args)...); }
-	auto external_read_clocks_callback() { return m_external_read_clocks_cb.bind(); }
-	template <typename... T> void set_external_data_callback(T &&... args) { m_external_data_cb.set(std::forward<T>(args)...); }
-	template <typename... T> void set_bus_access_callback(T &&... args) { m_bus_access_cb.set(std::forward<T>(args)...); }
+	template <typename... T> void set_bus_read_callback(T &&... args) { m_bus_read_cb.set(std::forward<T>(args)...); }
+	template <typename... T> void set_bus_write_callback(T &&... args) { m_bus_write_cb.set(std::forward<T>(args)...); }
 	u8 bus_phase() const { return m_external_clock_remainder; }
-	auto lowbus_wait_callback() { return m_lowbus_wait_cb.bind(); }
+	auto write_wait_callback() { return m_write_wait_cb.bind(); }
 	void set_data_address_mask(u32 mask) { m_data_address_mask = mask; }
 
 	// Other bus masters bypass CPU buffering and wait states.
@@ -68,8 +67,6 @@ protected:
 	uint8_t read_banked_data(uint32_t addr);
 	void write_banked_data(uint32_t addr, uint8_t val);
 	uint8_t read_banked_data_raw(uint32_t addr);
-	uint8_t read_banked_data_raw(uint8_t databank, uint16_t addr);
-	void write_banked_data_raw(uint8_t databank, uint16_t addr, uint8_t val);
 
 	uint8_t m_databank;
 	uint8_t m_codebank;
@@ -262,10 +259,10 @@ private:
 	u8 m_codebank_stack_pointer;
 
 	u8 const m_clock_divider;
-	devcb_read8 m_external_read_clocks_cb;
-	device_delegate<u8 (u8 clocks, u8 data)> m_external_data_cb;
-	device_delegate<u8 (u32 address, u8 read_clocks, u8 data)> m_bus_access_cb;
-	devcb_read_line m_lowbus_wait_cb;
+	// Bus callbacks return extra master clocks. Reads can replace the sampled byte.
+	device_delegate<u8 (u32 address, u8 &data)> m_bus_read_cb;
+	device_delegate<u8 (u32 address, u8 data)> m_bus_write_cb;
+	devcb_read_line m_write_wait_cb;
 	u8 m_external_clock_remainder;
 };
 

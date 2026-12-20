@@ -8,18 +8,30 @@
 
 #include "xavix2000.h"
 
+#include <algorithm>
 #include <utility>
 
 class superxavix_device : public xavix2000_device {
 public:
 	superxavix_device(const machine_config &mconfig, const char *tag, device_t *owner, uint32_t clock);
-	auto memory_control_callback() { return m_memory_control_cb.bind(); }
-	template <typename... T> void set_bus_grant_callback(T &&... args) { m_bus_grant_cb.set(std::forward<T>(args)...); }
+
+	// The SoC supplies one deadline in master clocks, shared by both execution backends.
+	template <typename... T> void set_slice_start_callback(T &&... args) { m_slice_start_cb.set(std::forward<T>(args)...); }
+	template <typename... T> void set_internal_update_callback(T &&... args) { m_internal_update_cb.set(std::forward<T>(args)...); }
+	template <typename... T> void set_slice_end_callback(T &&... args) { m_slice_end_cb.set(std::forward<T>(args)...); }
+	u64 execution_clock() const { return m_local_events && m_icount > 0 ? m_clock_end - m_icount : ~u64(0); }
+	u64 slice_end() const { return m_local_events ? m_clock_end : 0; }
+	void request_update(u64 when) { m_next_event = std::min(m_next_event, when); }
+
+	template <typename... T> void set_memory_control_callback(T &&... args) { m_memory_control_cb.set(std::forward<T>(args)...); }
+	template <typename... T> void set_internal_grant_callback(T &&... args) { m_internal_grant_cb.set(std::forward<T>(args)...); }
+	template <typename... T> void set_external_grant_callback(T &&... args) { m_external_grant_cb.set(std::forward<T>(args)...); }
 	template <typename... T> void set_burst_clocks_callback(T &&... args) { m_burst_clocks_cb.set(std::forward<T>(args)...); }
 
 protected:
 	virtual void device_start() override ATTR_COLD;
 	virtual void device_reset() override ATTR_COLD;
+	virtual void execute_run() override;
 	virtual u32 execute_max_cycles() const noexcept override;
 	virtual void do_exec_full() override;
 	virtual void do_exec_partial() override;
@@ -110,16 +122,23 @@ private:
 	u32 wait_for_grant(u32 clocks);
 	u8 memory_control(u32 address);
 	u32 continue_burst(u32 next);
-	u32 transfer_bytes(u32 address) const { return BIT(m_bus_control, 0) ? 2 - BIT(address, 0) : 1; }
-	u32 burst_cycles(u32 address, u32 next) const;
 	void observe_address(u32 address);
 	u8 raw_instruction(u32 address);
-	static bool internal_address(u32 address) { return !(address & 0x808000); }
-	static u32 access_cycles(u8 control) { u32 const cycles = BIT(control, 1, 3); return cycles ? cycles : 8; }
-	static u32 page_cycles(u8 control) { u32 const cycles = BIT(control, 6, 2); return cycles ? cycles : 4; }
 
-	devcb_read8 m_memory_control_cb;
-	device_delegate<s32 (bool instruction, bool write, u32 clocks, u32 first)> m_bus_grant_cb;
+	u64 active_cycle() const { return m_cycle_end && m_icount > 0 ? m_cycle_end - m_icount : total_cycles(); }
+	bool sync_events();
+
+	device_delegate<bool (u64 &, u64 &)> m_slice_start_cb;
+	device_delegate<u64 (u64)> m_internal_update_cb;
+	device_delegate<void (u64)> m_slice_end_cb;
+	u64 m_next_event;
+	u64 m_clock_end;
+	u64 m_cycle_end;
+	bool m_local_events;
+
+	device_delegate<u8 (offs_t)> m_memory_control_cb;
+	device_delegate<bool (u64 now)> m_internal_grant_cb;
+	device_delegate<s32 (bool write, u32 clocks, u32 first, u64 now)> m_external_grant_cb;
 	device_delegate<u32 (u32 sequential, u32 first, u32 &data_clocks)> m_burst_clocks_cb;
 	u32 m_instruction_tag;
 	u8 m_instruction_cache[4];
