@@ -665,7 +665,9 @@ u8 xavix_soc_device::external_access_clocks(offs_t address)
 
 u8 xavix_soc_device::rom_access_ctrl_r()
 {
-	return m_rom_access_ctrl;
+	// Original XaviX reads back only the timing bits. Keep the full writes
+	// for cartridges that use bit 3 of $7901 to select the EEPROM.
+	return type() == XAVIX_SOC ? m_rom_access_ctrl & 0x07 : m_rom_access_ctrl;
 }
 
 void xavix_soc_device::rom_access_ctrl_w(u8 data)
@@ -677,7 +679,7 @@ void xavix_soc_device::rom_access_ctrl_w(u8 data)
 
 u8 xavix_soc_device::ram_access_ctrl_r()
 {
-	return m_ram_access_ctrl;
+	return type() == XAVIX_SOC ? m_ram_access_ctrl & 0x07 : m_ram_access_ctrl;
 }
 
 void xavix_soc_device::ram_access_ctrl_w(u8 data)
