@@ -942,7 +942,8 @@ u32 xavix_bus_device::dma_read_clocks(offs_t source, bool start)
 	u32 read = clocks ? clocks : LOW_READ_CLOCKS;
 	if (BIT(m_internal.control, 1))
 	{
-		launch = clocks ? 3 : 1;
+		// Internal and external sources have the same launch delay.
+		launch = 1;
 		read = std::max<u8>(MIN_WAIT_READ_CLOCKS, clocks + 1);
 	}
 	m_first_dma_byte = start;
@@ -1025,10 +1026,10 @@ u8 xavix_bus_device::arbitrate_dma(u8 cpu_clocks, u8 phase, bool cpu_first)
 	}
 	if (!cpu_clocks && slow)
 	{
-		// Model the CPU using the last two clocks of each four-clock
-		// internal access. A two-clock DMA write already granted or
-		// starting at the same time holds the CPU. A later one waits.
-		int const start = remaining - phase - m_cpu_wait_clocks - 2;
+		// Compare the start of the two-clock DMA write with the CPU
+		// request two clocks into its cycle. Use the same reference
+		// whether the source read or the write is pending.
+		int const start = to_write - phase - m_cpu_wait_clocks - 4;
 		u8 wait = std::exchange(m_cpu_wait_clocks, 0);
 		if (start == 3)
 			m_dma->delay_transfer(1);
@@ -1042,10 +1043,11 @@ u8 xavix_bus_device::arbitrate_dma(u8 cpu_clocks, u8 phase, bool cpu_first)
 
 	if (!cpu_clocks)
 	{
-		// Internal accesses coinciding with a byte boundary lose a clock.
+		// Only consecutive internal accesses lose a clock on a byte
+		// boundary. An external access already includes the turnaround.
 		// Charge whole CPU cycles during the burst and carry the remainder
 		// to the next external access or the end of the transfer.
-		if (!m_first_dma_byte && slot == period)
+		if (!m_first_dma_byte && m_external_idle && slot == period)
 			++m_cpu_wait_clocks;
 		if (m_cpu_wait_clocks < 3)
 			return 0;
