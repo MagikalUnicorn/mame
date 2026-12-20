@@ -32,6 +32,12 @@ class xavix_soc_device : public device_t, public device_mixer_interface
 public:
 	xavix_soc_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock);
 
+	// Rounding avoids losing a divider edge when an interval spans a whole second.
+	static u64 rounded_master_clocks(device_t const &source, attotime duration)
+	{
+		return (source.attotime_to_clocks(duration * 2) + 1) / 2;
+	}
+
 	template <typename T, typename U> void set_external_map(T &object, void (U::*map)(address_map &))
 	{
 		m_external_map_device = &object;

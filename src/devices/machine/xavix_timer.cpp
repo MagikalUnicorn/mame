@@ -16,6 +16,10 @@
 #include "emu.h"
 #include "xavix_timer.h"
 
+#include "xavix_soc.h"
+
+#include "cpu/m6502/xavix.h"
+
 #define LOG_TIMER (1U << 1)
 #define VERBOSE 0
 #include "logmacro.h"
@@ -97,10 +101,8 @@ u32 xavix_timer_device::clocks_to_tick() const
 
 u64 xavix_timer_device::current_clock() const
 {
-	// Round CPU access times to the nearest master clock. Truncating the
-	// fractional second can invert the reload phase as a second rolls over.
 	if (m_generation == xavix_generation::ORIGINAL)
-		return (attotime_to_clocks(machine().time() * 2) + 1) / 2;
+		return xavix_soc_device::rounded_master_clocks(*this, machine().time());
 	return attotime_to_clocks(machine().time());
 }
 
@@ -194,7 +196,7 @@ void xavix_timer_device::schedule_timer()
 			// A callback between cycles can otherwise advance COUNT before the
 			// preceding CPU read, making the counter depend on the IRQ enable bit.
 			u64 const clocks = terminal_clock() - current_clock();
-			m_timer->adjust(attotime::from_ticks((clocks + 2) / 3, clock() / 3));
+			m_timer->adjust(xavix_device::cpu_cycle_delay(clock(), clocks));
 		}
 		else
 		{

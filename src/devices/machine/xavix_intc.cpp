@@ -16,6 +16,8 @@
 #include "emu.h"
 #include "xavix_intc.h"
 
+#include "cpu/m6502/xavix.h"
+
 #define LOG_IRQ (1U << 1)
 #define VERBOSE 0
 #include "logmacro.h"
@@ -84,7 +86,7 @@ void xavix_intc_device::set_source(u8 mask, int state, u64 elapsed_clocks)
 
 		if (m_irq_source && !ready)
 		{
-			m_irq_timer->adjust(attotime::from_ticks(1, clock() / 3));
+			m_irq_timer->adjust(attotime::from_ticks(1, clock() / xavix_device::CLOCK_DIVIDER));
 			return;
 		}
 		if (m_irq_timer->enabled())
