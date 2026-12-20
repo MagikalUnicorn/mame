@@ -30,6 +30,8 @@ public:
 	{
 		std::array<offs_t, 32> first;
 		std::array<offs_t, 32> last;
+		std::array<offs_t, 32> header_end;
+		std::array<u64, 32> commands;
 	};
 	struct fetch_demand
 	{
@@ -208,7 +210,7 @@ protected:
 		pixel_layout layout;
 
 		offs_t row_address(int line) const;
-		u32 external_bytes(int line, int x, bool wrap, fetch_addresses &graphics) const;
+		u32 external_bytes(int line, int x, bool wrap, u64 commands, fetch_addresses &graphics) const;
 	};
 
 	struct sprite_data
@@ -390,7 +392,7 @@ private:
 	void pixel_decoder_ctrl_w(u8 data);
 	template <typename Visitor> u32 for_each_tile(int layer, int first, int last, Visitor &&visit) const;
 	void draw_tilemap(const rectangle &cliprect, int layer);
-	u32 decode_inline_header(tile_data &tile) const;
+	u64 decode_inline_header(tile_data &tile) const;
 	void draw_sprites(const rectangle &cliprect);
 	void draw_tile_line(const rectangle &cliprect, const tile_data &tile, int xpos, int ypos, int line, int xoffset);
 

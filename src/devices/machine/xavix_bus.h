@@ -195,6 +195,7 @@ private:
 	xavix_video_device::fetch_addresses m_graphics_fetches;
 	u64 m_grid_start;
 	u64 m_graphics_ready;
+	u64 m_graphics_commands;
 	offs_t m_graphics_address;
 	u8 m_column;
 	u64 m_bus_free;

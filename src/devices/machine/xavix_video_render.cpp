@@ -382,13 +382,15 @@ u32 xavix_video_device::graphics_address(graphics_source source, u8 mode, u32 en
 	return entry;
 }
 
-u32 xavix_video_device::decode_inline_header(tile_data &tile) const
+u64 xavix_video_device::decode_inline_header(tile_data &tile) const
 {
-	u32 external = 0;
-	auto const read_header = [this, &tile, &external] ()
+	// Each set bit represents an external command read, counting back
+	// from the end of the header. Up to 32 reads can span 63 bytes.
+	u64 commands = 0;
+	auto const read_header = [this, &tile, &commands] ()
 	{
 		offs_t const address = tile.address++ & 0x07ffffff;
-		external += xavix_bus_timing::external_access(address);
+		commands = (commands << 1) | xavix_bus_timing::external_access(address);
 		return m_video_read_cb(address);
 	};
 	u8 header = read_header();
@@ -411,13 +413,16 @@ u32 xavix_video_device::decode_inline_header(tile_data &tile) const
 
 		// Odd commands can skip the following byte without fetching it.
 		if (original && BIT(header, 1))
+		{
 			++tile.address;
+			commands <<= 1;
+		}
 		header = read_header();
 		LOGMASKED(LOG_INLINE_HEADER, "[inline] command=%02x\n", header);
 	}
 	if (original && !BIT(header, 0))
 		tile.bpp = BIT(header, 1, 3) + 1;
-	return external;
+	return commands;
 }
 
 template <typename Visitor>
@@ -783,7 +788,7 @@ offs_t xavix_video_device::tile_data::row_address(int line) const
 	return (address & 0x07000000) | ((address + source_line * width * bpp / 8) & 0x00ffffff);
 }
 
-u32 xavix_video_device::tile_data::external_bytes(int line, int x, bool wrap, fetch_addresses &graphics) const
+u32 xavix_video_device::tile_data::external_bytes(int line, int x, bool wrap, u64 commands, fetch_addresses &graphics) const
 {
 	// High banks are external throughout, low banks only from $8000.
 	offs_t const start = row_address(line);
@@ -792,21 +797,29 @@ u32 xavix_video_device::tile_data::external_bytes(int line, int x, bool wrap, fe
 	{
 		int const pixel = wrap ? ((x + i) & (TILEMAP_WRAP_WIDTH - 1)) : x + i;
 		offs_t const first = start + i * bpp / 8;
-		offs_t address = 0;
+		offs_t first_external = 0;
+		offs_t last_external = 0;
 		for (int j = 0; j < bpp; ++j)
 		{
 			if (xavix_bus_timing::external_access(first + j))
 			{
 				++bytes;
-				if (!address)
-					address = first + j;
-				if ((pixel > -8) && (pixel < TILEMAP_WRAP_WIDTH))
-				{
-					int const column = std::max(0, pixel) / 8;
-					graphics.first[column] = address;
-					graphics.last[column] = first + j;
-				}
+				if (!first_external)
+					first_external = first + j;
+				last_external = first + j;
 			}
+		}
+
+		// Track one strip per column. An inline header precedes just
+		// the first strip, and can itself cross into internal memory.
+		u64 const header = i ? 0 : commands;
+		if ((first_external || header) && (pixel > -8) && (pixel < TILEMAP_WRAP_WIDTH))
+		{
+			int const column = std::max(0, pixel) / 8;
+			graphics.first[column] = first_external;
+			graphics.last[column] = last_external;
+			graphics.commands[column] = header;
+			graphics.header_end[column] = address;
 		}
 	}
 	return bytes;
@@ -825,7 +838,7 @@ std::array<u32, 2> xavix_video_device::scanline_graphics(int line, Visitor &&vis
 	{
 		maps[layer] = for_each_tile(layer, line, line, [this, &visit] (tile_data &tile, int x, int, int row, bool header)
 		{
-			u32 const commands = (header && type() == XAVIX_VIDEO) ? decode_inline_header(tile) : 0;
+			u64 const commands = (header && type() == XAVIX_VIDEO) ? decode_inline_header(tile) : 0;
 			visit(tile, x, row, false, commands);
 		});
 	}
@@ -852,10 +865,10 @@ auto xavix_video_device::scanline_fetches(int ahead) const -> fetch_demand
 	// Read mapped tile planes and packet headers without side effects.
 	auto const dis = machine().disable_side_effects();
 	fetch_demand result{};
-	auto const maps = scanline_graphics(screen().vpos() + ahead, [&result] (tile_data const &tile, int x, int row, bool sprite, u32 commands)
+	auto const maps = scanline_graphics(screen().vpos() + ahead, [&result] (tile_data const &tile, int x, int row, bool sprite, u64 commands)
 	{
-		result.header_bytes += commands;
-		u32 const bytes = tile.external_bytes(row, x, !sprite, result.graphics);
+		result.header_bytes += std::popcount(commands);
+		u32 const bytes = tile.external_bytes(row, x, !sprite, commands, result.graphics);
 		if (!bytes)
 			return;
 		if (sprite)
@@ -893,7 +906,7 @@ auto superxavix_video_device::display_reads() -> display_demand
 	// Reading a mapped tile plane to estimate demand must be passive.
 	auto const dis = machine().disable_side_effects();
 	int const line = screen().vpos();
-	auto const maps = scanline_graphics(line - render_offset().second, [&count] (tile_data const &tile, int, int row, bool, u32)
+	auto const maps = scanline_graphics(line - render_offset().second, [&count] (tile_data const &tile, int, int row, bool, u64)
 	{
 		u32 const address = tile.row_address(row);
 		count(address, tile.width * tile.bpp / 8, xavix_bus_timing::external_access(address));

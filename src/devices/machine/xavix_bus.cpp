@@ -29,6 +29,7 @@
 #include "cpu/m6502/xavix_bus_timing.h"
 
 #include <algorithm>
+#include <bit>
 #include <limits>
 #include <utility>
 
@@ -120,6 +121,9 @@ void xavix_bus_device::device_start()
 		save_item(NAME(m_sound_head));
 		save_item(NAME(m_graphics_fetches.first));
 		save_item(NAME(m_graphics_fetches.last));
+		save_item(NAME(m_graphics_fetches.header_end));
+		save_item(NAME(m_graphics_fetches.commands));
+		save_item(NAME(m_graphics_commands));
 		save_item(NAME(m_grid_start));
 		save_item(NAME(m_graphics_ready));
 		save_item(NAME(m_graphics_address));
@@ -202,6 +206,7 @@ void xavix_bus_device::device_reset()
 		m_graphics_fetches = {};
 		m_grid_start = 0;
 		m_graphics_ready = 0;
+		m_graphics_commands = 0;
 		m_graphics_address = 0;
 		m_column = 0;
 		m_bus_free = 0;
@@ -722,6 +727,7 @@ void xavix_bus_device::update_bus_demand()
 	m_tilemap_reads = fetches.map_reads;
 	m_graphics_fetches = m_column > 16 ? m_video->scanline_fetches(1).graphics : fetches.graphics;
 	m_graphics_address = 0;
+	m_graphics_commands = 0;
 
 	// Single-byte sprite rows cost about three single-byte tiles. Only the
 	// first request in a burst can overlap the CPU turnaround.
@@ -731,8 +737,8 @@ void xavix_bus_device::update_bus_demand()
 	u32 const reads = first + extra_tile_bytes + extra_sprite_bytes;
 
 	// Average bytes requested per row, keeping the wider of the two engines.
-	m_row_bytes = std::max(fetches.tile_bytes / std::max(1U, fetches.tile_rows),
-			fetches.sprite_bytes / std::max(1U, fetches.sprite_rows));
+	m_row_bytes = std::max({ fetches.tile_bytes / std::max(1U, fetches.tile_rows),
+			fetches.sprite_bytes / std::max(1U, fetches.sprite_rows), fetches.header_bytes ? 1U : 0U });
 
 	// Cache the delays at lengths 3..8 in 16.16 clocks.
 	for (u32 length = 3; length <= 8; ++length)
@@ -789,17 +795,23 @@ u32 xavix_bus_device::dma_grant(u8 access_clocks, u8 launch)
 	for (;;)
 	{
 		u64 graphics = ~u64(0);
-		offs_t last = 0;
+		offs_t address = 0;
+		u32 index = 0;
 		while (m_column <= 32)
 		{
-			u32 const index = (m_column <= 16) ? (m_column + 16) & 31 : m_column - 17;
-			if (!m_graphics_address)
+			index = (m_column <= 16) ? (m_column + 16) & 31 : m_column - 17;
+			if (!m_graphics_address && !m_graphics_commands)
+			{
 				m_graphics_address = m_graphics_fetches.first[index];
-			if (m_graphics_address)
+				m_graphics_commands = m_graphics_fetches.commands[index];
+			}
+			if (m_graphics_address || m_graphics_commands)
 			{
 				u64 const slot = m_grid_start + (m_column + (m_column < 16)) * COLUMN_CLOCKS;
 				graphics = std::max(m_graphics_ready, slot + (m_column == 16 ? xavix_device::CLOCK_DIVIDER : 0));
-				last = m_graphics_fetches.last[index];
+				address = m_graphics_commands
+						? (m_graphics_fetches.header_end[index] - std::bit_width(m_graphics_commands)) & 0x07ffffff
+						: m_graphics_address;
 				break;
 			}
 			advance_column();
@@ -832,7 +844,7 @@ u32 xavix_bus_device::dma_grant(u8 access_clocks, u8 launch)
 			// A low-source read leaves the address undriven. It can see
 			// the first byte of a burst beginning on the following clock.
 			if (!access_clocks && graphics <= sound && graphics == grant + 1)
-				m_sample_address = m_graphics_address;
+				m_sample_address = address;
 			break;
 		}
 
@@ -843,11 +855,24 @@ u32 xavix_bus_device::dma_grant(u8 access_clocks, u8 launch)
 			m_sample_byte = m_sound_data[m_sound_head];
 			m_bus_free = std::max(m_bus_free, sound) + m_sound_length[m_sound_head++];
 		}
+		else if (m_graphics_commands)
+		{
+			// DMA can sample individual commands. Estimate two clocks
+			// between pairs of reads and four before the pixel data.
+			m_graphics_commands ^= std::bit_floor(m_graphics_commands);
+			m_sample_address = address;
+			m_bus_free = std::max(m_bus_free, graphics) + m_external_access_clocks_cb(address);
+			int const fetched = std::popcount(m_graphics_fetches.commands[index] ^ m_graphics_commands);
+			m_graphics_ready = m_bus_free + (m_graphics_commands ? (BIT(fetched, 0) ? 0 : 2) : 4);
+			if (!m_graphics_commands && !m_graphics_address)
+				advance_column();
+		}
 		else
 		{
 			// Consecutive bytes in a strip have the same request time.
 			// Stop at a timing boundary or when sound can take the bus.
 			u64 const start = std::max(m_bus_free, graphics);
+			offs_t const last = m_graphics_fetches.last[index];
 			u32 const length = m_external_access_clocks_cb(m_graphics_address);
 			u32 count = std::min(last, m_graphics_address | 0x7fffU) - m_graphics_address + 1;
 			if (priority != VIDEO_PRIORITY && sound < start + count * length)
@@ -857,8 +882,8 @@ u32 xavix_bus_device::dma_grant(u8 access_clocks, u8 launch)
 			m_sample_address = m_graphics_address - 1;
 			if (m_sample_address == last)
 			{
-				// Approximate setup between adjacent strips.
-				m_graphics_ready = m_bus_free + 5;
+				// Inline commands already account for strip setup.
+				m_graphics_ready = m_bus_free + (m_graphics_fetches.commands[index] ? 0 : 5);
 				advance_column();
 			}
 		}
