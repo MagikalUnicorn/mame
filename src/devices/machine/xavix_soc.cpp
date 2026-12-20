@@ -69,6 +69,8 @@ xavix_soc_device::xavix_soc_device(const machine_config &mconfig, device_type ty
 	, m_external_bus_ctrl_cb(*this)
 	, m_external_code_read_cb(*this)
 	, m_external_data_read_cb(*this)
+	, m_program_ram(nullptr)
+	, m_program_ram_dirty(true)
 	, m_external_map_device(nullptr)
 {
 }
@@ -94,8 +96,16 @@ superxavix_soc_device::superxavix_soc_device(const machine_config &mconfig, cons
 {
 }
 
+void xavix_soc_device::legacy_program_map(address_map &map)
+{
+	// Separate instruction/data views retain disassembly when executing from low-bus RAM.
+	map(0x000000, 0xffffff).r(FUNC(xavix_soc_device::legacy_code_r));
+	map(0x000000, 0x003fff).w(FUNC(xavix_soc_device::program_ram_w));
+}
+
 void xavix_soc_device::program_map(address_map &map)
 {
+	// SuperXaviX validates direct RAM pages in its execution core.
 	map(0x000000, 0xffffff).r(FUNC(xavix_soc_device::code_r));
 	map(0x000000, 0x003fff).w(FUNC(xavix_soc_device::program_ram_w));
 }
@@ -198,7 +208,7 @@ void xavix_soc_device::device_add_mconfig(machine_config &config)
 	m_video->set_tilemap_enable_callback(m_bus, FUNC(xavix_bus_device::update_bus_demand));
 	m_maincpu->write_wait_callback().set(m_bus, FUNC(xavix_bus_device::cpu_wait_r));
 	m_maincpu->set_bus_write_callback(*this, FUNC(xavix_soc_device::cpu_bus_write));
-	m_maincpu->set_addrmap(AS_PROGRAM, *this, &xavix_soc_device::program_map);
+	m_maincpu->set_addrmap(AS_PROGRAM, *this, &xavix_soc_device::legacy_program_map);
 	m_maincpu->set_addrmap(xavix_device::AS_LOW_BUS, *this, &xavix_soc_device::xavix_lowbus_map);
 	configure_common(config, xavix_generation::ORIGINAL);
 	m_math->open_bus_callback().set([this] () { return m_cpu_data; });
@@ -219,7 +229,7 @@ void xavix2000_soc_device::device_add_mconfig(machine_config &config)
 	XAVIX2000(config, m_maincpu, DERIVED_CLOCK(1, xavix2000_device::CLOCK_DIVIDER));
 	m_maincpu->set_bus_read_callback(*this, FUNC(xavix2000_soc_device::cpu_bus_read));
 	XAVIX2000_VIDEO(config, m_video, DERIVED_CLOCK(1, 1));
-	m_maincpu->set_addrmap(AS_PROGRAM, *this, &xavix2000_soc_device::program_map);
+	m_maincpu->set_addrmap(AS_PROGRAM, *this, &xavix2000_soc_device::legacy_program_map);
 	m_maincpu->set_addrmap(xavix_device::AS_LOW_BUS, *this, &xavix2000_soc_device::xavix_lowbus_map);
 	configure_common(config, xavix_generation::XAVIX_2000);
 	m_sound->sample_read_callback().set(*this, FUNC(xavix_soc_device::read_banked_data_bypass));
@@ -544,6 +554,45 @@ TIMER_CALLBACK_MEMBER(xavix_soc_device::reset_changed)
 u8 xavix_soc_device::code_r(offs_t address)
 {
 	return xavix_bus_timing::external_access(address) ? m_external_code_read_cb(address & 0x7fffff) : m_lowbus.read_byte(address & 0x7fff);
+}
+
+u8 xavix_soc_device::legacy_code_r(offs_t address)
+{
+	u32 const offset = address & 0x7fff;
+	if (!xavix_bus_timing::external_access(address) && offset < m_mainram.length())
+	{
+		if (m_program_ram_dirty)
+			check_program_ram();
+		if (m_program_ram)
+			return m_program_ram[offset];
+	}
+	return code_r(address);
+}
+
+void xavix_soc_device::check_program_ram()
+{
+	// Mapping notifications precede the change. Resolve the RAM pointer when
+	// the new map is first used, and keep mapped reads for RAM with read taps.
+	address_space &lowbus = m_maincpu->space(xavix_device::AS_LOW_BUS);
+	if (!m_lowbus_change)
+	{
+		m_lowbus_change = lowbus.add_change_notifier([this] (read_or_write mode)
+		{
+			if (mode != read_or_write::WRITE)
+				m_program_ram_dirty = true;
+		});
+	}
+	u8 const *const ram = m_mainram.target();
+	m_program_ram_dirty = false;
+	for (u32 offset = 0; offset < m_mainram.length(); ++offset)
+	{
+		if (lowbus.get_read_ptr(offset) != ram + offset)
+		{
+			m_program_ram = nullptr;
+			return;
+		}
+	}
+	m_program_ram = ram;
 }
 
 u8 xavix_soc_device::sample_external_data(u8 clocks, u8 data)

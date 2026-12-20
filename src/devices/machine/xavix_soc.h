@@ -89,6 +89,7 @@ protected:
 	virtual void device_start() override ATTR_COLD;
 	virtual void device_reset() override ATTR_COLD;
 
+	void legacy_program_map(address_map &map) ATTR_COLD;
 	void program_map(address_map &map) ATTR_COLD;
 	void xavix_lowbus_map(address_map &map) ATTR_COLD;
 	u8 read_external_data(offs_t address) { return m_external_data_read_cb(address); }
@@ -114,7 +115,9 @@ private:
 
 	void xavix_extbus_map(address_map &map) ATTR_COLD;
 	u8 code_r(offs_t address);
+	u8 legacy_code_r(offs_t address);
 	void program_ram_w(offs_t offset, u8 data);
+	void check_program_ram();
 	u8 sample_external_data(u8 clocks, u8 data);
 	u8 dma_source_r(offs_t address);
 	u8 read_low_bus_bypass(u32 address);
@@ -152,6 +155,9 @@ private:
 	device_delegate<u8 (offs_t)> m_external_data_read_cb;
 	memory_access<15, 0, 0, ENDIANNESS_LITTLE>::specific m_lowbus;
 	memory_access<24, 0, 0, ENDIANNESS_LITTLE>::specific m_program;
+	util::notifier_subscription m_lowbus_change;
+	u8 const *m_program_ram;
+	bool m_program_ram_dirty;
 	memory_access<24, 0, 0, ENDIANNESS_LITTLE>::specific m_external;
 	device_t *m_external_map_device;
 	address_map_constructor m_external_map;
