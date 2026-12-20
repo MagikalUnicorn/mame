@@ -24,7 +24,12 @@
 #include "emu.h"
 #include "xavix_adc.h"
 
+#include "xavix_soc.h"
+
+#include "cpu/m6502/xavix.h"
+
 #include <algorithm>
+#include <bit>
 #include <limits>
 
 #define VERBOSE 0
@@ -42,6 +47,10 @@ xavix_adc_device::xavix_adc_device(const machine_config &mconfig, const char *ta
 	, m_converter_result(0)
 	, m_converter_sample(0)
 	, m_converter_state(0)
+	, m_conversion_timer(nullptr)
+	, m_update_cb(*this)
+	, m_update_order(0)
+	, m_next_conversion(~u64(0))
 	, m_audio_channel{ 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff }
 	, m_audio_input_count(0)
 {
@@ -60,6 +69,12 @@ void xavix_adc_device::device_start()
 	assert(clock());
 
 	m_conversion_timer = timer_alloc(FUNC(xavix_adc_device::conversion_tick), this);
+	if (m_generation == xavix_generation::SUPER_XAVIX)
+	{
+		m_update_cb.resolve_safe(0);
+		save_item(NAME(m_update_order));
+		save_item(NAME(m_next_conversion));
+	}
 	if (m_generation == xavix_generation::ORIGINAL)
 	{
 		m_original_completion_timer = timer_alloc(FUNC(xavix_adc_device::original_conversion_complete), this);
@@ -87,6 +102,10 @@ void xavix_adc_device::device_start()
 
 void xavix_adc_device::device_reset()
 {
+	// Reset retains the conversion stage reached before the clock stops.
+	if (m_generation != xavix_generation::ORIGINAL && m_converter_state)
+		synchronize(current_clock());
+
 	m_ctrl = 0;
 	m_result = 0;
 	m_rate_select = 0;
@@ -136,7 +155,7 @@ void xavix_adc_device::schedule_original_completion()
 	u32 const half = original_half_period(m_rate_select);
 	u32 const phase = (m_original_phase + half) % (2 * half);
 	u32 const clocks = m_countdown ? m_countdown * 2 * half - phase + 1 : 1;
-	m_original_completion_timer->adjust(attotime::from_ticks((clocks + 2) / 3, clock() / 3));
+	m_original_completion_timer->adjust(xavix_device::cpu_cycle_delay(clock(), clocks));
 }
 
 void xavix_adc_device::advance_original(u64 clocks)
@@ -174,67 +193,72 @@ void xavix_adc_device::advance(u64 clocks)
 	u32 const phase_mask = m_converter_clock_divider - 1;
 	u32 const half_period = m_converter_clock_divider / 2;
 
-	// The request and converter finish within a few divider periods. Once
-	// idle, the independent completion timer can advance in one operation.
-	while (clocks && (m_request_pending || m_conversion_pulse || m_result_pending || m_converter_state))
+	while (clocks)
 	{
+		// Split at the request latch. Between latches, advance both sides of
+		// the divider together, including any interrupted conversion.
+		u32 const latch = ((half_period - m_clock_phase) & phase_mask) + 1;
+		u64 const step = (m_request_pending || m_conversion_pulse) ? std::min<u64>(clocks, latch) : clocks;
+		u32 const phase = (m_clock_phase + step) & phase_mask;
+		u64 const ticks = (m_clock_phase + step) >> std::countr_zero(m_converter_clock_divider);
+		u64 const edges = ticks + (phase >= half_period) - (m_clock_phase >= half_period);
+
 		m_capture_edge = false;
 		if (m_result_pending)
 		{
 			m_result = m_converter_result;
 			m_result_pending = false;
 		}
-		bool const converting = m_conversion_pulse;
-		if (m_countdown == 1)
-			m_ctrl |= 0x80;
-		if (m_clock_phase == phase_mask)
+
+		if (m_conversion_pulse)
 		{
-			if (converting)
+			if (m_countdown == 1)
+				m_ctrl |= 0x80;
+			if (ticks)
 			{
 				// SuperXaviX drops the low counter bit with the slower clock.
 				m_countdown = XAVIX2000_RELOAD_COUNTS[m_rate_select];
 				if (m_generation == xavix_generation::SUPER_XAVIX)
 					m_countdown >>= 1;
 			}
-			else if (m_countdown)
-				m_countdown--;
-		}
-		if (m_clock_phase == half_period - 1)
-		{
-			if (converting)
+			if (edges)
 				m_converter_state = 1;
-			else if (m_converter_state)
+		}
+		else
+		{
+			if (m_countdown && step >= clocks_to_completion())
+				m_ctrl |= 0x80;
+			m_countdown = ticks < m_countdown ? m_countdown - ticks : 0;
+			if (m_converter_state && edges)
 			{
-				// Track the selected input through the first two converter
-				// periods, then hold it until the result becomes available.
-				if (m_converter_state == 2)
+				// Hold the input after two periods and publish the result one
+				// master clock after the tenth edge, even across a long step.
+				u64 const next = m_converter_state + edges;
+				if (m_converter_state <= 2 && next > 2)
 				{
 					m_converter_sample = sample_input();
-					m_capture_edge = true;
+					m_capture_edge = next == 3 && phase == half_period;
 				}
-				if (m_converter_state == 10)
+				if (m_converter_state <= 10 && next > 10)
 				{
 					m_converter_result = m_converter_sample;
-					m_result_pending = true;
+					m_result_pending = next == 11 && phase == half_period;
+					if (!m_result_pending)
+						m_result = m_converter_result;
 				}
-				m_converter_state = (m_converter_state + 1) & 15;
+				m_converter_state = next < 16 ? next : 0;
 			}
 		}
-		if (m_clock_phase == half_period)
-			m_conversion_pulse = m_request_pending;
+
+		// An active pulse clears the request on its first clock. Only a
+		// coincident latch can see a new request during the pulse.
+		bool const converting = m_conversion_pulse;
+		if (step == latch)
+			m_conversion_pulse = m_request_pending && (!converting || step == 1);
 		if (converting)
 			m_request_pending = false;
-		m_clock_phase = (m_clock_phase + 1) & phase_mask;
-		clocks--;
-	}
-	if (clocks)
-	{
-		m_capture_edge = false;
-		if (m_countdown && clocks >= clocks_to_completion())
-			m_ctrl |= 0x80;
-		u64 const ticks = (clocks + m_clock_phase) / m_converter_clock_divider;
-		m_countdown = ticks < m_countdown ? m_countdown - ticks : 0;
-		m_clock_phase = (m_clock_phase + clocks) & phase_mask;
+		m_clock_phase = phase;
+		clocks -= step;
 	}
 }
 
@@ -249,16 +273,13 @@ TIMER_CALLBACK_MEMBER(xavix_adc_device::original_conversion_complete)
 
 u64 xavix_adc_device::current_clock() const
 {
-	// Round original XaviX CPU accesses to the nearest master clock. Truncation
-	// can lose a divider edge when a conversion straddles a whole second.
 	if (m_generation == xavix_generation::ORIGINAL)
-		return (attotime_to_clocks(machine().time() * 2) + 1) / 2;
+		return xavix_soc_device::rounded_master_clocks(*this, machine().time());
 	return attotime_to_clocks(machine().time());
 }
 
-void xavix_adc_device::synchronize()
+void xavix_adc_device::synchronize(u64 now)
 {
-	u64 const now = current_clock();
 	// A CPU register access can precede a timer callback that already ran a
 	// few clocks ahead. Keep the synchronized position monotonic.
 	if (now > m_last_update_ticks)
@@ -269,7 +290,10 @@ void xavix_adc_device::synchronize()
 			advance(now - m_last_update_ticks);
 		m_last_update_ticks = now;
 	}
-	update_irq();
+	// A masked conversion cannot change the IRQ line. Reasserting its
+	// inactive level on every camera sample would synchronise the CPU.
+	if (m_generation == xavix_generation::ORIGINAL || BIT(m_ctrl, 5))
+		update_irq();
 }
 
 void xavix_adc_device::schedule_conversion()
@@ -281,7 +305,18 @@ void xavix_adc_device::schedule_conversion()
 	if (m_request_pending || m_conversion_pulse)
 		clocks = ((half_period - m_clock_phase) & phase_mask) + 1;
 	if (m_converter_state || m_conversion_pulse)
-		clocks = std::min<u32>(clocks, ((half_period - 1 - m_clock_phase) & phase_mask) + 1);
+	{
+		u32 const edge = ((half_period - 1 - m_clock_phase) & phase_mask) + 1;
+		if (m_conversion_pulse || m_generation == xavix_generation::ORIGINAL)
+			clocks = std::min(clocks, edge);
+		else if (m_converter_state <= 10)
+		{
+			// Only the hold and result edges are visible outside the converter.
+			// Control and rate writes advance any intermediate states first.
+			u32 const next = m_converter_state <= 2 ? 2 : 10;
+			clocks = std::min(clocks, edge + (next - m_converter_state) * m_converter_clock_divider);
+		}
+	}
 	if (m_generation == xavix_generation::ORIGINAL)
 	{
 		if (m_request_pending && !m_result_pending)
@@ -289,7 +324,7 @@ void xavix_adc_device::schedule_conversion()
 			// Synchronise the hold on a CPU boundary so the timer cannot
 			// run ahead of a write immediately preceding the first edge.
 			u32 const remaining = original_half_period(m_rate_select) - m_original_phase;
-			m_conversion_timer->adjust(attotime::from_ticks((remaining + 2) / 3, clock() / 3));
+			m_conversion_timer->adjust(xavix_device::cpu_cycle_delay(clock(), remaining));
 			return;
 		}
 	}
@@ -299,15 +334,35 @@ void xavix_adc_device::schedule_conversion()
 	}
 	if (m_result_pending)
 		clocks = 1;
-	if (clocks != std::numeric_limits<u32>::max())
-		m_conversion_timer->adjust(clocks_to_attotime(m_last_update_ticks + clocks) - machine().time());
-	else
-		m_conversion_timer->adjust(attotime::never);
+	m_update_order = 0;
+	if (clocks == std::numeric_limits<u32>::max())
+	{
+		if (m_generation == xavix_generation::SUPER_XAVIX)
+			m_conversion_timer->enable(false);
+		else
+			m_conversion_timer->adjust(attotime::never);
+		return;
+	}
+
+	u64 const when = m_last_update_ticks + clocks;
+	if (m_generation == xavix_generation::SUPER_XAVIX && !BIT(m_ctrl, 5) && !m_audio_input_count && !m_conversion_timer->enabled())
+	{
+		m_next_conversion = when;
+		m_update_order = m_update_cb(when);
+	}
+	if (!m_update_order)
+		m_conversion_timer->adjust(clocks_to_attotime(when) - machine().time());
 }
 
 TIMER_CALLBACK_MEMBER(xavix_adc_device::conversion_tick)
 {
-	synchronize();
+	internal_update(m_generation == xavix_generation::SUPER_XAVIX ? xavix_soc_device::rounded_master_clocks(*this, machine().time()) : current_clock());
+}
+
+void xavix_adc_device::internal_update(u64 now)
+{
+	m_update_order = 0;
+	synchronize(now);
 	schedule_conversion();
 }
 
@@ -335,15 +390,17 @@ u8 xavix_adc_device::ctrl_r()
 void xavix_adc_device::ctrl_w(u8 data)
 {
 	LOG("%s: ctrl_w %02x\n", machine().describe_context(), data);
-	synchronize();
+	synchronize(current_clock());
 	// Bit 7 acknowledges the pending IRQ. Start alone leaves it pending.
+	u8 const previous = m_ctrl;
 	m_ctrl = (BIT(data, 7) ? 0 : (m_ctrl & 0x80)) | (data & 0x3f);
 	if (BIT(data, 6))
 		start_conversion();
 	// A selection write on the final tracking edge participates in the sample.
 	if (m_capture_edge)
 		m_converter_sample = sample_input();
-	update_irq();
+	if (m_generation == xavix_generation::ORIGINAL || BIT(previous | m_ctrl, 5))
+		update_irq();
 	schedule_conversion();
 }
 
@@ -364,7 +421,7 @@ u8 xavix_adc_device::rate_select_r()
 void xavix_adc_device::rate_select_w(u8 data)
 {
 	LOG("%s: rate_select_w %02x\n", machine().describe_context(), data);
-	synchronize();
+	synchronize(current_clock());
 	data &= 0x07;
 	if (m_rate_select != data)
 	{
