@@ -40,12 +40,6 @@ superxavix_io_device::superxavix_io_device(const machine_config &mconfig, const 
 {
 }
 
-void xavix_io_device::map(address_map &map)
-{
-	map(0x0, 0x1).rw(FUNC(xavix_io_device::data_r), FUNC(xavix_io_device::data_w));
-	map(0x2, 0x3).rw(FUNC(xavix_io_device::direction_r), FUNC(xavix_io_device::direction_w));
-}
-
 void xavix_io_device::event_map(address_map &map)
 {
 	map(0x0, 0x0).rw(FUNC(xavix_io_device::event_enable_r), FUNC(xavix_io_device::event_enable_w));

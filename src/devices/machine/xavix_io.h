@@ -24,7 +24,6 @@ public:
 	u8 external_input_r(offs_t port, u8 mem_mask);
 	void external_output_w(offs_t port, u8 data, u8 mem_mask);
 
-	void map(address_map &map) ATTR_COLD;
 	void event_map(address_map &map) ATTR_COLD;
 
 	template <u32 Event> void trigger_event()

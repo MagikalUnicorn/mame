@@ -129,7 +129,8 @@ void xavix_soc_device::xavix_lowbus_map(address_map &map)
 	map(0x7980, 0x7988).m(m_dma, FUNC(xavix_dma_device::map));
 
 	// General-purpose I/O and event interrupts
-	map(0x7a00, 0x7a03).m(m_io, FUNC(xavix_io_device::map));
+	map(0x7a00, 0x7a01).rw(FUNC(xavix_soc_device::io_data_r), FUNC(xavix_soc_device::io_data_w));
+	map(0x7a02, 0x7a03).rw(m_io, FUNC(xavix_io_device::direction_r), FUNC(xavix_io_device::direction_w));
 	map(0x7a80, 0x7a81).m(m_io, FUNC(xavix_io_device::event_map));
 
 	// Analogue input ports 0-3 (mouse/trackball in some systems)
@@ -327,12 +328,6 @@ void xavix_soc_device::device_start()
 
 	m_power_off_cb.resolve_safe();
 	m_watchdog_timer = timer_alloc(FUNC(xavix_soc_device::watchdog_expired), this);
-	auto const service = [this] (offs_t offset, u8 &data, u8 mem_mask)
-	{
-		if (m_watchdog_port_mode && !machine().side_effects_disabled())
-			service_watchdog();
-	};
-	m_watchdog_tap = m_maincpu->space(xavix_device::AS_LOW_BUS).install_readwrite_tap(0x7a00, 0x7a01, "watchdog_ports", service, service);
 
 	if (type() == XAVIX_SOC)
 	{
@@ -608,6 +603,21 @@ u8 superxavix_soc_device::version_r()
 //-------------------------------------------------
 //  Watchdog
 //-------------------------------------------------
+
+u8 xavix_soc_device::io_data_r(offs_t offset)
+{
+	u8 const data = m_io->data_r(offset);
+	if (m_watchdog_port_mode && !machine().side_effects_disabled())
+		service_watchdog();
+	return data;
+}
+
+void xavix_soc_device::io_data_w(offs_t offset, u8 data)
+{
+	if (m_watchdog_port_mode && !machine().side_effects_disabled())
+		service_watchdog();
+	m_io->data_w(offset, data);
+}
 
 void xavix_soc_device::watchdog_reset_w(u8 data)
 {

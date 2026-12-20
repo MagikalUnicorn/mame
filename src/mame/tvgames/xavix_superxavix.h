@@ -72,12 +72,8 @@ protected:
 
 private:
 	static u8 connected_inputs(ioport_port const &port);
-	template <u32 Port> u8 pio_input_mask_r();
-	u8 legacy_input_mask_r(offs_t port);
 
 	required_ioport_array<3> m_pio_inputs;
-	std::array<u8, 3> m_pio_field_inputs{};
-	std::array<u8, 2> m_legacy_field_inputs{};
 };
 
 class superxavix_i2c_state : public superxavix_state
@@ -144,7 +140,7 @@ public:
 	superxavix_io0_panel_state(const machine_config &mconfig, device_type type, const char *tag)
 		: superxavix_i2c_state(mconfig, type, tag)
 		, m_panel(*this, "PANEL")
-	{ }
+	{ m_legacy_connected_inputs[0] |= 0x01; }
 
 protected:
 	virtual void machine_start() override ATTR_COLD;
@@ -595,7 +591,6 @@ protected:
 private:
 	u8 cartridge_rom_r(offs_t offset);
 	u8 pio1_input_r(offs_t offset, u8 mem_mask);
-	u8 pio1_input_mask_r();
 	void pio0_output_w(offs_t offset, u8 data, u8 mem_mask);
 	void pio1_output_w(offs_t offset, u8 data, u8 mem_mask);
 	u8 pio2_input_r(offs_t offset, u8 mem_mask);

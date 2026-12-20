@@ -20,11 +20,11 @@ DEFINE_DEVICE_TYPE(SUPERXAVIX_PIO, superxavix_pio_device, "superxavix_pio", "Sup
 superxavix_pio_device::superxavix_pio_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock)
 	: device_t(mconfig, SUPERXAVIX_PIO, tag, owner, clock)
 	, m_input_cb(*this, 0xff)
-	, m_input_mask_cb(*this, 0xff)
 	, m_output_cb(*this)
 	, m_legacy_input_cb(*this, 0xff)
-	, m_legacy_input_mask_cb(*this, 0)
 	, m_legacy_output_cb(*this)
+	, m_input_mask{ 0xff, 0xff, 0xff }
+	, m_legacy_input_mask{}
 	, m_legacy_output_mask{ 0xff, 0xff }
 	, m_pio_direction{}
 	, m_pio_pull{ 0xff, 0xff, 0xff }
@@ -109,12 +109,12 @@ u8 superxavix_pio_device::pio_input_r(offs_t offset)
 u8 superxavix_pio_device::input_r(u32 port)
 {
 	u8 const drive = output_mask(port);
-	u8 const input_mask = m_input_mask_cb[port]();
+	u8 const input_mask = m_input_mask[port];
 	u8 input = m_input_cb[port](0, drive) & input_mask;
 	u8 connected = input_mask;
 	if (port < 2)
 	{
-		u8 const legacy_mask = m_legacy_input_mask_cb(port) & ~input_mask;
+		u8 const legacy_mask = m_legacy_input_mask[port] & ~input_mask;
 		input |= m_legacy_input_cb(port, drive) & legacy_mask;
 		connected |= legacy_mask;
 	}

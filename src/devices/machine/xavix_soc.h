@@ -131,6 +131,8 @@ private:
 	u8 power_status_r();
 	void power_ctrl_w(u8 data);
 	u8 version_r();
+	u8 io_data_r(offs_t offset);
+	void io_data_w(offs_t offset, u8 data);
 	void watchdog_reset_w(u8 data);
 	void service_watchdog();
 	void synchronize_watchdog();
@@ -162,7 +164,6 @@ private:
 	attotime m_watchdog_time;
 	attotime m_watchdog_last_expiry;
 	emu_timer *m_watchdog_timer;
-	memory_passthrough_handler m_watchdog_tap;
 };
 
 class xavix2000_soc_device : public xavix_soc_device
@@ -182,9 +183,9 @@ class superxavix_soc_device : public xavix2000_soc_device
 public:
 	superxavix_soc_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock);
 	template <u32 Port> auto pio_input_callback() { return m_pio.lookup()->input_callback<Port>(); }
-	template <u32 Port> auto pio_input_mask_callback() { return m_pio.lookup()->input_mask_callback<Port>(); }
 	template <u32 Port> auto pio_output_callback() { return m_pio.lookup()->output_callback<Port>(); }
-	auto pio_legacy_input_mask_callback() { return m_pio.lookup()->legacy_input_mask_callback(); }
+	void set_pio_input_mask(u32 port, u8 mask) { m_pio->set_input_mask(port, mask); }
+	void set_pio_legacy_input_mask(u32 port, u8 mask) { m_pio->set_legacy_input_mask(port, mask); }
 	template <u32 Port> void set_pio_legacy_output_mask(u8 mask) { m_pio.lookup()->set_legacy_output_mask<Port>(mask); }
 	auto plotter_read_callback() { return m_plotter.lookup()->memory_read_callback(); }
 	auto plotter_write_callback() { return m_plotter.lookup()->memory_write_callback(); }

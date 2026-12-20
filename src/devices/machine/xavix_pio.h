@@ -15,12 +15,11 @@ public:
 
 	// Callback masks identify pins configured as outputs.
 	template <u32 Port> auto input_callback() { return m_input_cb[Port].bind(); }
-	template <u32 Port> auto input_mask_callback() { return m_input_mask_cb[Port].bind(); }
-
 	template <u32 Port> auto output_callback() { return m_output_cb[Port].bind(); }
 	auto legacy_input_callback() { return m_legacy_input_cb.bind(); }
-	auto legacy_input_mask_callback() { return m_legacy_input_mask_cb.bind(); }
 	auto legacy_output_callback() { return m_legacy_output_cb.bind(); }
+	void set_input_mask(u32 port, u8 mask) { assert(port < m_input_mask.size()); m_input_mask[port] = mask; }
+	void set_legacy_input_mask(u32 port, u8 mask) { assert(port < m_legacy_input_mask.size()); m_legacy_input_mask[port] = mask; }
 	template <u32 Port> void set_legacy_output_mask(u8 mask) { static_assert(Port < 2); m_legacy_output_mask[Port] = mask; }
 
 	void map(address_map &map) ATTR_COLD;
@@ -46,11 +45,11 @@ private:
 	u8 input_r(u32 port);
 
 	devcb_read8::array<3> m_input_cb;
-	devcb_read8::array<3> m_input_mask_cb;
 	devcb_write8::array<3> m_output_cb;
 	devcb_read8 m_legacy_input_cb;
-	devcb_read8 m_legacy_input_mask_cb;
 	devcb_write8 m_legacy_output_cb;
+	std::array<u8, 3> m_input_mask;
+	std::array<u8, 2> m_legacy_input_mask;
 	std::array<u8, 2> m_legacy_output_mask;
 
 	std::array<u8, 3> m_pio_direction;

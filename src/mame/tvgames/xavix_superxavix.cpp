@@ -133,10 +133,6 @@ void superxavix_state::superxavix(machine_config &config)
 	m_super_soc->pio_output_callback<1>().set(*this, FUNC(superxavix_state::pio_output_w<1>));
 	m_super_soc->pio_input_callback<2>().set(*this, FUNC(superxavix_state::pio_input_r<2>));
 	m_super_soc->pio_output_callback<2>().set(*this, FUNC(superxavix_state::pio_output_w<2>));
-	m_super_soc->pio_input_mask_callback<0>().set(*this, FUNC(superxavix_state::pio_input_mask_r<0>));
-	m_super_soc->pio_input_mask_callback<1>().set(*this, FUNC(superxavix_state::pio_input_mask_r<1>));
-	m_super_soc->pio_input_mask_callback<2>().set(*this, FUNC(superxavix_state::pio_input_mask_r<2>));
-	m_super_soc->pio_legacy_input_mask_callback().set(*this, FUNC(superxavix_state::legacy_input_mask_r));
 }
 
 void superxavix_state::superxavix_4mb(machine_config &config)
@@ -198,9 +194,10 @@ void superxavix_state::machine_start()
 {
 	xavix_state::machine_start();
 
-	for (u32 port = 0; port < m_pio_field_inputs.size(); port++)
-		m_pio_field_inputs[port] = connected_inputs(*m_pio_inputs[port]);
-	m_legacy_field_inputs = { connected_inputs(*m_in0), connected_inputs(*m_in1) };
+	for (u32 port = 0; port < m_pio_connected_inputs.size(); ++port)
+		m_super_soc->set_pio_input_mask(port, connected_inputs(*m_pio_inputs[port]) | m_pio_connected_inputs[port]);
+	m_super_soc->set_pio_legacy_input_mask(0, connected_inputs(*m_in0) | m_legacy_connected_inputs[0]);
+	m_super_soc->set_pio_legacy_input_mask(1, connected_inputs(*m_in1) | m_legacy_connected_inputs[1]);
 }
 
 template <u32 Port>
@@ -220,17 +217,6 @@ u8 superxavix_state::connected_inputs(ioport_port const &port)
 		if (field.type() != IPT_UNUSED && field.type() != IPT_UNKNOWN)
 			mask |= field.mask();
 	return mask;
-}
-
-template <u32 Port>
-u8 superxavix_state::pio_input_mask_r()
-{
-	return m_pio_field_inputs[Port] | m_pio_connected_inputs[Port];
-}
-
-u8 superxavix_state::legacy_input_mask_r(offs_t port)
-{
-	return m_legacy_field_inputs[port] | m_legacy_connected_inputs[port];
 }
 
 template <u32 Port>
@@ -611,7 +597,6 @@ INPUT_CHANGED_MEMBER(superxavix_state::xavixport_reset_button)
 void superxavix_io0_panel_state::machine_start()
 {
 	superxavix_i2c_state::machine_start();
-	m_legacy_connected_inputs[0] |= 0x01;
 
 	save_item(NAME(m_panel_shift));
 	save_item(NAME(m_panel_selected));
@@ -2508,7 +2493,6 @@ void superxavix_suprtvpc_state::superxavix_suprtvpc(machine_config &config)
 	m_super_soc->pio_input_callback<0>().set(*this, FUNC(superxavix_suprtvpc_state::tvpc_pio0_input_r));
 	m_super_soc->pio_output_callback<0>().set(*this, FUNC(superxavix_suprtvpc_state::pio0_output_w));
 	m_super_soc->pio_input_callback<1>().set(*this, FUNC(superxavix_suprtvpc_state::pio1_input_r));
-	m_super_soc->pio_input_mask_callback<1>().set(*this, FUNC(superxavix_suprtvpc_state::pio1_input_mask_r));
 	m_super_soc->pio_output_callback<1>().set(*this, FUNC(superxavix_suprtvpc_state::pio1_output_w));
 	m_super_soc->pio_input_callback<2>().set(*this, FUNC(superxavix_suprtvpc_state::pio2_input_r));
 	m_super_soc->pio_output_callback<2>().set(*this, FUNC(superxavix_suprtvpc_state::pio2_output_w));
@@ -2542,6 +2526,8 @@ void superxavix_suprtvpc_state::superxavix_suprtvpc(machine_config &config)
 
 void superxavix_suprtvpc_state::machine_start()
 {
+	if (m_cart->has_ir_data())
+		m_pio_connected_inputs[1] |= 0x01;
 	superxavix_state::machine_start();
 
 	m_rombank->configure_entries(0, 2, &m_rom[0x400000], 0x200000);
@@ -2590,11 +2576,6 @@ u8 superxavix_suprtvpc_state::pio1_input_r(offs_t offset, u8 mem_mask)
 		result |= 0x08;
 
 	return result;
-}
-
-u8 superxavix_suprtvpc_state::pio1_input_mask_r()
-{
-	return m_pio_connected_inputs[1] | (m_cart->has_ir_data() ? 0x01 : 0);
 }
 
 void superxavix_suprtvpc_state::pio1_output_w(offs_t offset, u8 data, u8 mem_mask)
