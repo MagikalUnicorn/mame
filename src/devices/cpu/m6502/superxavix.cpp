@@ -19,10 +19,13 @@
 #include <array>
 #include <iterator>
 
+#include "superxavixdrc.ipp"
+
 DEFINE_DEVICE_TYPE(SUPERXAVIX, superxavix_device, "superxavix", "SuperXaviX (SSD 2002)")
 
 superxavix_device::superxavix_device(const machine_config &mconfig, const char *tag, device_t *owner, uint32_t clock) :
 	xavix2000_device(mconfig, SUPERXAVIX, tag, owner, clock),
+	m_drc_ram(*this, finder_base::DUMMY_TAG),
 	m_slice_start_cb(*this),
 	m_internal_update_cb(*this),
 	m_slice_end_cb(*this),
@@ -32,6 +35,7 @@ superxavix_device::superxavix_device(const machine_config &mconfig, const char *
 	m_local_events(false),
 	m_memory_control_cb(*this),
 	m_internal_grant_cb(*this),
+	m_internal_block_grant_cb(*this),
 	m_external_grant_cb(*this),
 	m_burst_clocks_cb(*this)
 {
@@ -40,11 +44,31 @@ superxavix_device::superxavix_device(const machine_config &mconfig, const char *
 void superxavix_device::execute_run()
 {
 	u64 start = ~u64(0);
-	m_slice_start_cb(start, m_next_event);
+	bool const aligned = m_slice_start_cb(start, m_next_event);
 	m_cycle_end = total_cycles() + m_icount;
 	m_local_events = start != ~u64(0);
 	m_clock_end = m_local_events ? start + m_icount : m_cycle_end;
-	xavix2000_device::execute_run();
+	if (!m_drc || !aligned)
+	{
+		xavix2000_device::execute_run();
+	}
+	else
+	{
+		if (m_inst_substate)
+			do_exec_partial();
+
+		while (m_icount > 0)
+		{
+			if (m_inst_state < 0xff00)
+			{
+				m_PPC = m_NPC;
+				m_inst_state = m_IR | m_inst_state_base;
+				if (m_NPC < 0x4000 && m_drc && m_next_event >= m_clock_end - m_icount + 4 && execute_block())
+					continue;
+			}
+			do_exec_full();
+		}
+	}
 	if (m_local_events)
 	{
 		m_local_events = false;
@@ -81,6 +105,7 @@ void superxavix_device::device_start()
 	xavix2000_device::device_start();
 	m_memory_control_cb.resolve_safe(0);
 	m_internal_grant_cb.resolve();
+	m_internal_block_grant_cb.resolve();
 	m_external_grant_cb.resolve();
 	m_burst_clocks_cb.resolve();
 	save_item(NAME(m_instruction_tag));
@@ -108,6 +133,7 @@ void superxavix_device::device_start()
 	save_item(NAME(m_access_data));
 	save_item(NAME(m_access_started));
 	save_item(NAME(m_operand));
+	start_drc();
 }
 
 void superxavix_device::device_reset()
@@ -409,6 +435,19 @@ u8 superxavix_device::memory_access(u32 address, access_kind kind, u8 data)
 				return 0;
 			if (m_bus_kind != access_kind::NONE && m_bus_cycle <= active_cycle() && !advance_external_bus(active_cycle()))
 				return 0;
+		}
+
+		// Check the mapping on the data clock. A program tap covers all
+		// instruction aliases, while low-bus taps exclude individual pages.
+		if (u16(address) < 0x4000 && (address & ~1U) != 0xfe && m_drc
+				&& (kind != access_kind::INSTRUCTION || !m_drc->m_direct_fetch_disabled)
+				&& (kind == access_kind::WRITE ? m_drc->writable(u16(address)) : m_drc->readable(u16(address))))
+		{
+			m_access_kind = access_kind::NONE;
+			if (kind != access_kind::WRITE)
+				return m_drc->m_ram[u16(address)];
+			m_drc->m_ram[u16(address)] = m_access_data;
+			return 0;
 		}
 
 		u8 result = 0;

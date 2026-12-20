@@ -267,7 +267,9 @@ void superxavix_soc_device::device_add_mconfig(machine_config &config)
 	m_pio->legacy_input_callback().set(m_io, FUNC(xavix_io_device::external_input_r));
 	m_pio->legacy_output_callback().set(m_io, FUNC(xavix_io_device::external_output_w));
 	cpu.set_memory_control_callback(*this, FUNC(superxavix_soc_device::memory_control_r));
+	cpu.set_drc_ram(m_mainram);
 	cpu.set_internal_grant_callback(m_bus, FUNC(xavix_bus_device::cpu_internal_grant));
+	cpu.set_internal_block_grant_callback(m_bus, FUNC(xavix_bus_device::cpu_internal_block_grant));
 	cpu.set_external_grant_callback(m_bus, FUNC(xavix_bus_device::cpu_external_grant));
 	cpu.set_burst_clocks_callback(m_bus, FUNC(xavix_bus_device::cpu_burst_clocks));
 	m_sound->set_bus_request_callback(m_bus, FUNC(xavix_bus_device::sound_request));

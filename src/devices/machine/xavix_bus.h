@@ -40,6 +40,7 @@ public:
 	void schedule_bus();
 	template <typename... T> void set_memory_control_callback(T &&... args) { m_memory_control_cb.set(std::forward<T>(args)...); }
 	bool cpu_internal_grant(u64 now);
+	bool cpu_internal_block_grant(u32 accesses, u32 clocks);
 	s32 cpu_external_grant(bool write, u32 clocks, u32 first, u64 now);
 	u32 cpu_burst_clocks(u32 sequential, u32 first, u32 &data_clocks);
 	void sound_request(bool envelope, bool external, u32 address);

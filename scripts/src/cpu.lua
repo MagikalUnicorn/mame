@@ -13,7 +13,7 @@
 -- Dynamic recompiler objects
 --------------------------------------------------
 
-DRC_CPUS = { "ADSP21062", "ARM7", "DSP16", "DSPP", "E1", "MB86235", "MIPS3", "POWERPC", "SH", "SWP30", "UNSP" }
+DRC_CPUS = { "ADSP21062", "ARM7", "DSP16", "DSPP", "E1", "MB86235", "MIPS3", "POWERPC", "SH", "SUPERXAVIX", "SWP30", "UNSP" }
 CPU_INCLUDE_DRC = false
 for i, v in ipairs(DRC_CPUS) do
 	if (CPUS[v]~=null) then
@@ -1906,8 +1906,8 @@ end
 --@src/devices/cpu/m6502/w65c02.h,CPUS["M6502"] = true
 --@src/devices/cpu/m6502/w65c02s.h,CPUS["M6502"] = true
 --@src/devices/cpu/m6502/xavix.h,CPUS["XAVIX"] = true
---@src/devices/cpu/m6502/xavix.h,CPUS["XAVIX2000"] = true
---@src/devices/cpu/m6502/superxavix.h,CPUS["XAVIX2000"] = true
+--@src/devices/cpu/m6502/xavix2000.h,CPUS["XAVIX2000"] = true
+--@src/devices/cpu/m6502/superxavix.h,CPUS["SUPERXAVIX"] = true
 
 --------------------------------------------------
 
@@ -2054,17 +2054,29 @@ if CPUS["XAVIX2000"] then
 	files {
 		MAME_DIR .. "src/devices/cpu/m6502/xavix2000.cpp",
 		MAME_DIR .. "src/devices/cpu/m6502/xavix2000.h",
-		MAME_DIR .. "src/devices/cpu/m6502/superxavix.cpp",
-		MAME_DIR .. "src/devices/cpu/m6502/superxavix.h",
 	}
 
 	custombuildtask {
 		{ MAME_DIR .. "src/devices/cpu/m6502/oxavix2000.lst",   GEN_DIR .. "emu/cpu/m6502/xavix2000.hxx",   { MAME_DIR .. "src/devices/cpu/m6502/m6502make.py",   MAME_DIR  .. "src/devices/cpu/m6502/dxavix2000.lst"   }, {"@echo Generating xavix2000 instruction source file...", PYTHON .. " $(1) s xavix2000 $(<) $(2) $(@)" }},
-		{ MAME_DIR .. "src/devices/cpu/m6502/osuperxavix.lst",  GEN_DIR .. "emu/cpu/m6502/superxavix.hxx",  { MAME_DIR .. "src/devices/cpu/m6502/m6502make.py",   MAME_DIR  .. "src/devices/cpu/m6502/dxavix2000.lst"   }, {"@echo Generating superxavix instruction source file...", PYTHON .. " $(1) s superxavix $(<) $(2) $(@)" }},
 	}
 
 	dependency {
 		{ MAME_DIR .. "src/devices/cpu/m6502/xavix2000.cpp",    GEN_DIR .. "emu/cpu/m6502/xavix2000.hxx" },
+	}
+end
+
+if CPUS["SUPERXAVIX"] then
+	files {
+		MAME_DIR .. "src/devices/cpu/m6502/superxavix.cpp",
+		MAME_DIR .. "src/devices/cpu/m6502/superxavix.h",
+		MAME_DIR .. "src/devices/cpu/m6502/superxavixdrc.ipp",
+	}
+
+	custombuildtask {
+		{ MAME_DIR .. "src/devices/cpu/m6502/osuperxavix.lst",  GEN_DIR .. "emu/cpu/m6502/superxavix.hxx",  { MAME_DIR .. "src/devices/cpu/m6502/m6502make.py",   MAME_DIR  .. "src/devices/cpu/m6502/dxavix2000.lst"   }, {"@echo Generating superxavix instruction source file...", PYTHON .. " $(1) s superxavix $(<) $(2) $(@)" }},
+	}
+
+	dependency {
 		{ MAME_DIR .. "src/devices/cpu/m6502/superxavix.cpp",   GEN_DIR .. "emu/cpu/m6502/superxavix.hxx" },
 	}
 end

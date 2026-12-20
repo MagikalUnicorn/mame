@@ -80,6 +80,32 @@ void xavix_bus_device::set_plotter(required_device<superxavix_plotter_device> co
 	m_plotter.set_tag(plotter);
 }
 
+bool xavix_bus_device::cpu_internal_block_grant(u32 accesses, u32 clocks)
+{
+	if (m_internal_pending)
+		return false;
+	if (!m_update_order && (m_grant_timer->enabled() || m_video->sprite_dma_active() || m_dma->active()
+			|| m_dma->write_requested() || m_plotter->requested()))
+		return false;
+
+	if (m_update_order || m_internal.display_clocks)
+	{
+		// Use bus time for both execution backends, including on multi-CPU
+		// boards. Fall back to individual grants across a display window.
+		u64 const now = current_clock();
+		if (m_internal.display_clocks)
+		{
+			u32 const phase = now & (COLUMN_CLOCKS - 1);
+			if (phase < m_internal.display_clocks || phase + clocks > COLUMN_CLOCKS)
+				return false;
+		}
+		m_internal_cpu = m_internal.last = now + clocks - 1;
+		m_internal_blocked = 0;
+	}
+	m_internal.advance(accesses);
+	return true;
+}
+
 void xavix_bus_device::device_start()
 {
 	if (m_generation == xavix_generation::ORIGINAL)

@@ -23,8 +23,10 @@ public:
 	u64 slice_end() const { return m_local_events ? m_clock_end : 0; }
 	void request_update(u64 when) { m_next_event = std::min(m_next_event, when); }
 
+	void set_drc_ram(required_shared_ptr<u8> const &ram) { m_drc_ram.set_tag(ram); }
 	template <typename... T> void set_memory_control_callback(T &&... args) { m_memory_control_cb.set(std::forward<T>(args)...); }
 	template <typename... T> void set_internal_grant_callback(T &&... args) { m_internal_grant_cb.set(std::forward<T>(args)...); }
+	template <typename... T> void set_internal_block_grant_callback(T &&... args) { m_internal_block_grant_cb.set(std::forward<T>(args)...); }
 	template <typename... T> void set_external_grant_callback(T &&... args) { m_external_grant_cb.set(std::forward<T>(args)...); }
 	template <typename... T> void set_burst_clocks_callback(T &&... args) { m_burst_clocks_cb.set(std::forward<T>(args)...); }
 
@@ -128,6 +130,13 @@ private:
 	u64 active_cycle() const { return m_cycle_end && m_icount > 0 ? m_cycle_end - m_icount : total_cycles(); }
 	bool sync_events();
 
+	void start_drc() ATTR_COLD;
+	bool execute_block();
+
+	struct drc_impl;
+	std::unique_ptr<drc_impl> m_drc;
+	optional_shared_ptr<u8> m_drc_ram;
+
 	device_delegate<bool (u64 &, u64 &)> m_slice_start_cb;
 	device_delegate<u64 (u64)> m_internal_update_cb;
 	device_delegate<void (u64)> m_slice_end_cb;
@@ -138,6 +147,7 @@ private:
 
 	device_delegate<u8 (offs_t)> m_memory_control_cb;
 	device_delegate<bool (u64 now)> m_internal_grant_cb;
+	device_delegate<bool (u32 accesses, u32 clocks)> m_internal_block_grant_cb;
 	device_delegate<s32 (bool write, u32 clocks, u32 first, u64 now)> m_external_grant_cb;
 	device_delegate<u32 (u32 sequential, u32 first, u32 &data_clocks)> m_burst_clocks_cb;
 	u32 m_instruction_tag;
