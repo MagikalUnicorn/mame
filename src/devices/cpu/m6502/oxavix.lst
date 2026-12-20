@@ -146,7 +146,7 @@ rts_xav_imp
 	m_PC = read_stack(m_SP);
 	inc_SP();
 	m_PC = set_h(m_PC, read_stack(m_SP));
-	read_pc();
+	read_rts_idle();
 	m_PC++;
 	prefetch();
 

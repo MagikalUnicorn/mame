@@ -241,6 +241,16 @@ u8 xavix_device::read_interrupt_vector(u16 address)
 	return read_arg(address);
 }
 
+void xavix_device::read_rts_idle()
+{
+	// On original XaviX the final RTS cycle takes an internal bus slot,
+	// even when returning to ROM. Assume the stack address stays driven.
+	if (type() == XAVIX)
+		read_stack(m_SP);
+	else
+		read_pc();
+}
+
 u8 xavix_device::finish_read(u32 address, u8 data)
 {
 	if (m_bus_read_cb.isnull() || machine().side_effects_disabled() || access_to_be_redone_noclear())
