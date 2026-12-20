@@ -238,7 +238,9 @@ bool nrf24e1_device::execute_ready()
 {
 	if (!m_powered || !m_booted)
 		return false;
-	sample_gpio();
+	if ((m_extra[SFR_P0_ALT] & P0_INPUT_FUNCTIONS) || (m_extra[SFR_P1_ALT] & P1_INPUT_FUNCTIONS)
+			|| (m_last_line_state & GPIO_INTERRUPT_LINES) || (m_tcon & GPIO_INTERRUPT_FLAGS))
+		sample_gpio();
 	return !BIT(m_extra[SFR_CK_CTRL], 1);
 }
 
@@ -258,11 +260,15 @@ void nrf24e1_device::sample_gpio()
 {
 	u8 const p0 = gpio_r(0);
 	u8 const p1 = gpio_r(1);
-	for (u32 pin = 3; pin != 5; ++pin)
+	u8 const p0_alt = m_extra[SFR_P0_ALT];
+	u8 const interrupts = ~p0 & p0_alt & 0x18;
+	// Recheck asserted levels even when the pins are steady. Software can
+	// change the interrupt mode or flags between samples.
+	if (interrupts || (m_last_line_state & GPIO_INTERRUPT_LINES) || (m_tcon & GPIO_INTERRUPT_FLAGS))
 	{
-		bool const active = BIT(m_extra[SFR_P0_ALT], pin) && !BIT(p0, pin);
-		execute_set_input(pin - 3, active ? ASSERT_LINE : CLEAR_LINE);
-		if (active)
+		execute_set_input(MCS51_INT0_LINE, BIT(interrupts, 3));
+		execute_set_input(MCS51_INT1_LINE, BIT(interrupts, 4));
+		if (interrupts && BIT(m_extra[SFR_CK_CTRL], 1))
 			clock_control_w(m_extra[SFR_CK_CTRL] & ~2);
 	}
 	u8 const falling0 = m_previous_gpio[0] & ~p0;
@@ -271,9 +277,9 @@ void nrf24e1_device::sample_gpio()
 	m_previous_gpio[1] = p1;
 	if (BIT(m_extra[SFR_CK_CTRL], 1))
 		return;
-	if (BIT(m_extra[SFR_P0_ALT], 5) && BIT(falling0, 5) && BIT(m_tmod, TMOD_CT0) && timer_running(0))
+	if (BIT(p0_alt, 5) && BIT(falling0, 5) && BIT(m_tmod, TMOD_CT0) && timer_running(0))
 		++m_t0_cnt;
-	if (BIT(m_extra[SFR_P0_ALT], 6) && BIT(falling0, 6) && BIT(m_tmod, TMOD_CT1) && timer_running(1))
+	if (BIT(p0_alt, 6) && BIT(falling0, 6) && BIT(m_tmod, TMOD_CT1) && timer_running(1))
 		++m_t1_cnt;
 	if (BIT(m_extra[SFR_P1_ALT], 0) && BIT(falling1, 0) && BIT(m_t2con, T2CON_CT2) && BIT(m_t2con, T2CON_TR2))
 		increment_timer_t2(1);
@@ -289,6 +295,16 @@ void nrf24e1_device::extra_w(offs_t offset, u8 data)
 	u8 const old = m_extra[offset];
 	switch (offset)
 	{
+	case SFR_P0_ALT:
+	case SFR_P1_ALT:
+	{
+		u32 const port = offset == SFR_P1_ALT;
+		u8 const monitored = port ? P1_INPUT_FUNCTIONS : P0_INPUT_FUNCTIONS;
+		// Sample the old mux before enabling an interrupt or counter input.
+		if (data & ~old & monitored)
+			m_previous_gpio[port] = gpio_pins(port);
+		break;
+	}
 	case SFR_EXIF: data = (data & 0xf0) | 8; break;
 	case SFR_ADCDATAH: case SFR_ADCDATAL: case SFR_HWREV: return;
 	case SFR_SPI_DATA: spi_start(data); return;
@@ -359,13 +375,16 @@ u8 nrf24e1_device::gpio_drive_mask(u32 port) const
 	return mask;
 }
 
-u8 nrf24e1_device::gpio_r(u32 port)
+u8 nrf24e1_device::gpio_pins(u32 port)
 {
 	u8 const latch = port ? m_p1 : m_p0;
-	if (m_rwm)
-		return latch;
 	u8 const mask = gpio_drive_mask(port);
 	return (latch & mask) | (m_port_in_cb[port]() & ~mask);
+}
+
+u8 nrf24e1_device::gpio_r(u32 port)
+{
+	return m_rwm ? (port ? m_p1 : m_p0) : gpio_pins(port);
 }
 
 void nrf24e1_device::gpio_w(u32 port, u8 data)

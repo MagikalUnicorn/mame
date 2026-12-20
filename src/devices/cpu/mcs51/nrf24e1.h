@@ -38,6 +38,11 @@ protected:
 	virtual offs_t external_ram_iaddr(offs_t offset, offs_t mem_mask) override;
 
 private:
+	static constexpr u32 GPIO_INTERRUPT_LINES = (1U << MCS51_INT0_LINE) | (1U << MCS51_INT1_LINE);
+	static constexpr u8 GPIO_INTERRUPT_FLAGS = (1U << TCON_IE0) | (1U << TCON_IE1);
+	static constexpr u8 P0_INPUT_FUNCTIONS = 0x78;
+	static constexpr u8 P1_INPUT_FUNCTIONS = 0x01;
+
 	// Offsets in the extended SFR backing store (address minus 0x80).
 	enum : u8
 	{
@@ -73,6 +78,7 @@ private:
 	void clock_control_w(u8 data);
 	u8 extra_r(offs_t offset);
 	void extra_w(offs_t offset, u8 data);
+	u8 gpio_pins(u32 port);
 	u8 gpio_r(u32 port);
 	void gpio_w(u32 port, u8 data);
 	void update_gpio(u32 port);
