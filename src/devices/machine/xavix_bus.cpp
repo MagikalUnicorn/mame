@@ -725,7 +725,7 @@ void xavix_bus_device::update_bus_demand()
 
 	// Single-byte sprite rows cost about three single-byte tiles. Only the
 	// first request in a burst can overlap the CPU turnaround.
-	u32 const first = m_line_sound_reads + fetches.tile_rows + 3 * fetches.sprite_rows;
+	u32 const first = m_line_sound_reads + fetches.header_bytes + fetches.tile_rows + 3 * fetches.sprite_rows;
 	u32 const extra_tile_bytes = fetches.tile_bytes - fetches.tile_rows;
 	u32 const extra_sprite_bytes = fetches.sprite_bytes - fetches.sprite_rows;
 	u32 const reads = first + extra_tile_bytes + extra_sprite_bytes;

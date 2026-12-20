@@ -35,6 +35,7 @@ public:
 	{
 		fetch_addresses graphics;
 		u32 map_reads;
+		u32 header_bytes;
 		u32 tile_bytes;
 		u32 tile_rows;
 		u32 sprite_bytes;
@@ -389,7 +390,7 @@ private:
 	void pixel_decoder_ctrl_w(u8 data);
 	template <typename Visitor> u32 for_each_tile(int layer, int first, int last, Visitor &&visit) const;
 	void draw_tilemap(const rectangle &cliprect, int layer);
-	void decode_inline_header(tile_data &tile);
+	u32 decode_inline_header(tile_data &tile) const;
 	void draw_sprites(const rectangle &cliprect);
 	void draw_tile_line(const rectangle &cliprect, const tile_data &tile, int xpos, int ypos, int line, int xoffset);
 

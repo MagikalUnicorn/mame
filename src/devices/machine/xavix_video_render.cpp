@@ -14,7 +14,6 @@
       per-line counter changes.
     - Verify output delay, sampling phase and NTSC/PAL bitmap origins on
       hardware.
-    - Determine the purpose of inline-header bit 1.
     - Verify page zero as a tile source outside original XaviX mode 0.
     - Recheck the remaining arena-boundary discrepancies in Monster
       Truck, Snowboard and Taito Nostalgia.
@@ -383,9 +382,16 @@ u32 xavix_video_device::graphics_address(graphics_source source, u8 mode, u32 en
 	return entry;
 }
 
-void xavix_video_device::decode_inline_header(tile_data &tile)
+u32 xavix_video_device::decode_inline_header(tile_data &tile) const
 {
-	u8 header = m_video_read_cb(tile.address++ & 0x07ffffff);
+	u32 external = 0;
+	auto const read_header = [this, &tile, &external] ()
+	{
+		offs_t const address = tile.address++ & 0x07ffffff;
+		external += xavix_bus_timing::external_access(address);
+		return m_video_read_cb(address);
+	};
+	u8 header = read_header();
 	// Only the first command supplies palette and orientation attributes.
 	tile.palette = header >> 4;
 	// Bit 0 enables the horizontal and vertical orientation fields in bits 2 and 3.
@@ -393,15 +399,25 @@ void xavix_video_device::decode_inline_header(tile_data &tile)
 	bool const flip_y = BIT(header, 0) && BIT(header, 3);
 	tile.layout.flip_x ^= flip_x;
 	tile.layout.flip_y ^= flip_y;
-	// TODO: Determine the purpose of bit 1; both values currently have the same orientation.
 	LOGMASKED(LOG_INLINE_HEADER, "[inline] first=%02x palette=%x flip=%d,%d\n", header, tile.palette, flip_x, flip_y);
 
-	// Pixel data starts after a command with low nibble 0x06.
-	while ((header & 0x0f) != INLINE_HEADER_END)
+	// Original XaviX terminates a packet with an even format byte.
+	// Limit the search in case the map points at unpopulated memory.
+	bool const original = type() == XAVIX_VIDEO;
+	for (int i = 1; i < 32; ++i)
 	{
-		header = m_video_read_cb(tile.address++ & 0x07ffffff);
+		if (original ? !BIT(header, 0) : ((header & 0x0f) == INLINE_HEADER_END))
+			break;
+
+		// Odd commands can skip the following byte without fetching it.
+		if (original && BIT(header, 1))
+			++tile.address;
+		header = read_header();
 		LOGMASKED(LOG_INLINE_HEADER, "[inline] command=%02x\n", header);
 	}
+	if (original && !BIT(header, 0))
+		tile.bpp = BIT(header, 1, 3) + 1;
+	return external;
 }
 
 template <typename Visitor>
@@ -477,7 +493,9 @@ u32 xavix_video_device::for_each_tile(int layer, int first, int last, Visitor &&
 				continue;
 
 			tile_data data = defaults;
-			if (!use_inline_header)
+			// Inline tile numbers use the map depth to locate the header.
+			// The header then supplies the depth of the pixel data.
+			if (!use_inline_header || ((mode == 0x01) && (type() == XAVIX_VIDEO)))
 			{
 				data.address = graphics_address(graphics_source::TILEMAP, mode, tile, data.height * data.width * data.bpp / 8);
 
@@ -805,9 +823,10 @@ std::array<u32, 2> xavix_video_device::scanline_graphics(int line, Visitor &&vis
 	std::array<u32, 2> maps;
 	for (int layer = 0; layer < 2; ++layer)
 	{
-		maps[layer] = for_each_tile(layer, line, line, [&visit] (tile_data const &tile, int x, int, int row, bool)
+		maps[layer] = for_each_tile(layer, line, line, [this, &visit] (tile_data &tile, int x, int, int row, bool header)
 		{
-			visit(tile, x, row, false);
+			u32 const commands = (header && type() == XAVIX_VIDEO) ? decode_inline_header(tile) : 0;
+			visit(tile, x, row, false, commands);
 		});
 	}
 
@@ -823,17 +842,19 @@ std::array<u32, 2> xavix_video_device::scanline_graphics(int line, Visitor &&vis
 		if ((row < 0) || (row >= sprite.tile.height) || (sprite.x + sprite.tile.width <= 0) || (sprite.x >= TILEMAP_WRAP_WIDTH))
 			continue;
 
-		visit(sprite.tile, sprite.x, row, true);
+		visit(sprite.tile, sprite.x, row, true, 0);
 	}
 	return maps;
 }
 
 auto xavix_video_device::scanline_fetches(int ahead) const -> fetch_demand
 {
-	// TODO: Measure inline header traffic and the fetch phase within the line.
+	// Read mapped tile planes and packet headers without side effects.
+	auto const dis = machine().disable_side_effects();
 	fetch_demand result{};
-	auto const maps = scanline_graphics(screen().vpos() + ahead, [&result] (tile_data const &tile, int x, int row, bool sprite)
+	auto const maps = scanline_graphics(screen().vpos() + ahead, [&result] (tile_data const &tile, int x, int row, bool sprite, u32 commands)
 	{
+		result.header_bytes += commands;
 		u32 const bytes = tile.external_bytes(row, x, !sprite, result.graphics);
 		if (!bytes)
 			return;
@@ -872,7 +893,7 @@ auto superxavix_video_device::display_reads() -> display_demand
 	// Reading a mapped tile plane to estimate demand must be passive.
 	auto const dis = machine().disable_side_effects();
 	int const line = screen().vpos();
-	auto const maps = scanline_graphics(line - render_offset().second, [&count] (tile_data const &tile, int, int row, bool)
+	auto const maps = scanline_graphics(line - render_offset().second, [&count] (tile_data const &tile, int, int row, bool, u32)
 	{
 		u32 const address = tile.row_address(row);
 		count(address, tile.width * tile.bpp / 8, xavix_bus_timing::external_access(address));
