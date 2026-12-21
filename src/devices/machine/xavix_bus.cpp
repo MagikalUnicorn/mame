@@ -855,36 +855,39 @@ u32 xavix_bus_device::dma_grant(u8 access_clocks, u8 launch)
 			m_sample_byte = m_sound_data[m_sound_head];
 			m_bus_free = std::max(m_bus_free, sound) + m_sound_length[m_sound_head++];
 		}
-		else if (m_graphics_commands)
+		else if (client == DISPLAY)
 		{
-			// DMA can sample individual commands. Estimate two clocks
-			// between pairs of reads and four before the pixel data.
-			m_graphics_commands ^= std::bit_floor(m_graphics_commands);
-			m_sample_address = address;
-			m_bus_free = std::max(m_bus_free, graphics) + m_external_access_clocks_cb(address);
-			int const fetched = std::popcount(m_graphics_fetches.commands[index] ^ m_graphics_commands);
-			m_graphics_ready = m_bus_free + (m_graphics_commands ? (BIT(fetched, 0) ? 0 : 2) : 4);
-			if (!m_graphics_commands && !m_graphics_address)
-				advance_column();
-		}
-		else
-		{
-			// Consecutive bytes in a strip have the same request time.
-			// Stop at a timing boundary or when sound can take the bus.
-			u64 const start = std::max(m_bus_free, graphics);
-			offs_t const last = m_graphics_fetches.last[index];
-			u32 const length = m_external_access_clocks_cb(m_graphics_address);
-			u32 count = std::min(last, m_graphics_address | 0x7fffU) - m_graphics_address + 1;
-			if (priority != VIDEO_PRIORITY && sound < start + count * length)
-				count = 1;
-			m_bus_free = start + count * length;
-			m_graphics_address += count;
-			m_sample_address = m_graphics_address - 1;
-			if (m_sample_address == last)
+			if (m_graphics_commands)
 			{
-				// Inline commands already account for strip setup.
-				m_graphics_ready = m_bus_free + (m_graphics_fetches.commands[index] ? 0 : 5);
-				advance_column();
+				// DMA can sample individual commands. Estimate two clocks
+				// between pairs of reads and four before the pixel data.
+				m_graphics_commands ^= std::bit_floor(m_graphics_commands);
+				m_sample_address = address;
+				m_bus_free = std::max(m_bus_free, graphics) + m_external_access_clocks_cb(address);
+				int const fetched = std::popcount(m_graphics_fetches.commands[index] ^ m_graphics_commands);
+				m_graphics_ready = m_bus_free + (m_graphics_commands ? (BIT(fetched, 0) ? 0 : 2) : 4);
+				if (!m_graphics_commands && !m_graphics_address)
+					advance_column();
+			}
+			else
+			{
+				// Consecutive bytes in a strip have the same request time.
+				// Stop at a timing boundary or when sound can take the bus.
+				u64 const start = std::max(m_bus_free, graphics);
+				offs_t const last = m_graphics_fetches.last[index];
+				u32 const length = m_external_access_clocks_cb(m_graphics_address);
+				u32 count = std::min(last, m_graphics_address | 0x7fffU) - m_graphics_address + 1;
+				if (priority != VIDEO_PRIORITY && sound < start + count * length)
+					count = 1;
+				m_bus_free = start + count * length;
+				m_graphics_address += count;
+				m_sample_address = m_graphics_address - 1;
+				if (m_sample_address == last)
+				{
+					// Inline commands already account for strip setup.
+					m_graphics_ready = m_bus_free + (m_graphics_fetches.commands[index] ? 0 : 5);
+					advance_column();
+				}
 			}
 		}
 		grant = std::max(issue, m_bus_free);
