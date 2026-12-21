@@ -254,7 +254,7 @@ private:
 	void add_wait_clocks(u8 clocks);
 
 	// Original XaviX software can change S independently of the return bank.
-	// Nested CALLF and BRK instructions share a 16-entry circular stack.
+	// CALLF, BRK, IRQ and NMI share a 16-entry circular code bank stack.
 	static constexpr u8 CODEBANK_STACK_MASK = 0x0f;
 	u8 m_codebank_stack[CODEBANK_STACK_MASK + 1];
 	u8 m_codebank_stack_pointer;

@@ -17,9 +17,6 @@
     SSD 98 PA7351-107
     SSD 98 PL7351-181
 
-    TODO:
-    - Verify bank-stack wraparound on hardware IRQ and NMI entry.
-
 ***************************************************************************/
 
 #include "emu.h"
