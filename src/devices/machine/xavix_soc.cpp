@@ -252,6 +252,8 @@ void superxavix_soc_device::device_add_mconfig(machine_config &config)
 	cpu.set_addrmap(AS_PROGRAM, *this, &superxavix_soc_device::program_map);
 	cpu.set_addrmap(xavix_device::AS_LOW_BUS, *this, &superxavix_soc_device::superxavix_lowbus_map);
 	configure_common(config, xavix_generation::SUPER_XAVIX);
+	for (u32 channel = 0; channel < 4; ++channel)
+		m_anport->set_counter_saturation(channel);
 	m_sound->sample_read_callback().set(*this, FUNC(xavix_soc_device::read_banked_data_bypass));
 	// General DMA always drives the external source address, including page zero.
 	m_dma->source_read_callback().set([this] (offs_t address) { return read_external_data(address); });

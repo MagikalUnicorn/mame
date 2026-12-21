@@ -4,12 +4,11 @@
 
     Four XaviX input channels with immediate reads and optional movement
     counters for mice and trackballs. Counter mode accumulates signed input
-    deltas with configurable saturation.
+    deltas. The four SuperXaviX quadrature counters saturate at -128 and
+    +127 independently of the ADC.
 
-    TODO:
-    - Confirm the physical relationship between these ports and the ADC.
-    - Verify saturation across production revisions.  The current selection
-      preserves software compatibility, not an established hardware variant.
+    TODO: Verify saturation and input wiring on earlier chips. On original
+    XaviX, tvpc uses saturation while tom_tvho relies on wrapping.
 
 ***************************************************************************/
 
