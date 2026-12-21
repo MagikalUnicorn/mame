@@ -8,6 +8,8 @@
 
 #include "xavix_generation.h"
 
+#include <utility>
+
 class xavix_intc_device : public device_t
 {
 public:
@@ -23,6 +25,7 @@ public:
 
 	xavix_intc_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock, xavix_generation generation = xavix_generation::SUPER_XAVIX);
 
+	template <typename... T> void set_source_update_callback(T &&... args) { m_source_update_cb.set(std::forward<T>(args)...); }
 	auto open_bus_callback() { return m_open_bus_cb.bind(); }
 	auto irq_callback() { return m_irq_cb.bind(); }
 	void map(address_map &map) ATTR_COLD;
@@ -53,6 +56,7 @@ private:
 	u8 irq_vector_hi_r();
 	void irq_vector_hi_w(u8 data);
 
+	device_delegate<void ()> m_source_update_cb;
 	devcb_write_line m_irq_cb;
 	devcb_read8 m_open_bus_cb;
 	xavix_generation const m_generation;

@@ -401,12 +401,17 @@ void xavix_adc_device::internal_update(u64 now)
 	schedule_conversion();
 }
 
+void xavix_adc_device::synchronize_result()
+{
+	if (m_original_completion_clock)
+		check_original_completion(access_clocks().end);
+}
+
 u8 xavix_adc_device::data_r()
 {
 	if (!machine().side_effects_disabled())
 	{
-		if (m_original_completion_clock)
-			check_original_completion(access_clocks().end);
+		synchronize_result();
 		LOG("%s: data_r %02x\n", machine().describe_context(), m_result);
 	}
 	return m_result;
@@ -423,8 +428,7 @@ u8 xavix_adc_device::ctrl_r()
 {
 	if (!machine().side_effects_disabled())
 	{
-		if (m_original_completion_clock)
-			check_original_completion(access_clocks().end);
+		synchronize_result();
 		LOG("%s: ctrl_r %02x\n", machine().describe_context(), status());
 	}
 	return status();

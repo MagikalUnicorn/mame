@@ -216,6 +216,7 @@ void xavix_soc_device::device_add_mconfig(machine_config &config)
 	m_adc->wait_callback().set(m_bus, FUNC(xavix_bus_device::cpu_wait_r));
 	m_math->access_clock_callback().set([this] () { return rounded_master_clocks(*this, machine().time()) + m_maincpu->bus_phase(); });
 	m_math->open_bus_callback().set([this] () { return m_cpu_data; });
+	m_intc->set_source_update_callback(m_adc, FUNC(xavix_adc_device::synchronize_result));
 	m_intc->open_bus_callback().set([this] () { return m_cpu_data; });
 	m_sound->sample_read_callback().set(FUNC(xavix_soc_device::sound_data_r));
 	m_bus->graphics_read_callback().set(*this, FUNC(xavix_soc_device::read_external_data));

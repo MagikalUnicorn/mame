@@ -33,6 +33,7 @@ public:
 	template <u32 Channel> auto input_callback() { return m_input_cb[Channel].bind(); }
 
 	void map(address_map &map) ATTR_COLD;
+	void synchronize_result();
 
 	// SuperXaviX peripheral scheduling
 	std::pair<u64, u64> next_update() const { return { m_update_order ? m_next_conversion : ~u64(0), m_update_order }; }

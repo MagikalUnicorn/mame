@@ -26,6 +26,7 @@ DEFINE_DEVICE_TYPE(XAVIX_INTC, xavix_intc_device, "xavix_intc", "XaviX Interrupt
 
 xavix_intc_device::xavix_intc_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock, xavix_generation generation)
 	: device_t(mconfig, XAVIX_INTC, tag, owner, clock)
+	, m_source_update_cb(*this)
 	, m_irq_cb(*this)
 	, m_open_bus_cb(*this, 0)
 	, m_generation(generation)
@@ -46,6 +47,7 @@ void xavix_intc_device::map(address_map &map)
 
 void xavix_intc_device::device_start()
 {
+	m_source_update_cb.resolve();
 	if (m_generation == xavix_generation::ORIGINAL)
 		m_irq_timer = timer_alloc(FUNC(xavix_intc_device::assert_irq), this);
 
@@ -123,6 +125,10 @@ u8 xavix_intc_device::irq_source_r()
 	   0x04 - ADC conversion IRQ, enabled and acknowledged through 0x7b81.
 	          rad_mtrk checks this source and acknowledges it by reading/writing 0x7b81.
 	   0x02, 0x01 - Undriven on original XaviX. */
+
+	// A peripheral can complete within the CPU cycle containing this read.
+	if (!machine().side_effects_disabled() && !m_source_update_cb.isnull())
+		m_source_update_cb();
 
 	u8 const data = m_irq_source | (m_open_bus_cb() & 0x03);
 	if (!machine().side_effects_disabled())
