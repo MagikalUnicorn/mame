@@ -96,7 +96,7 @@ TIMER_CALLBACK_MEMBER(xavix_video_device::raster_vblank)
 		// A full-height field has coincident electrical blanking edges.
 		m_vblank_end_timer->adjust(m_raster_visible.top() ? screen().time_until_pos(m_raster_visible.top()) : attotime::zero, 0);
 
-		// TODO: Measure the picture NMI position on PAL XaviX and XaviX2000.
+		// TODO: Measure the picture NMI position on fixed-timing PAL systems.
 		if (!m_picture_nmi_timer)
 			raise_vblank_nmi();
 	}

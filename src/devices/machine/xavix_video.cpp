@@ -245,7 +245,7 @@ void xavix_video_device::device_start()
 	m_vblank_end_timer = timer_alloc(FUNC(xavix_video_device::raster_vblank), this);
 	m_vblank_start_timer->adjust(screen().time_until_pos(0), 1);
 
-	if (type() == XAVIX_VIDEO && m_video_standard == video_standard::NTSC)
+	if (type() != SUPERXAVIX_VIDEO && m_video_standard == video_standard::NTSC)
 	{
 		// The NMI follows the last active pixel in raster counter coordinates.
 		auto const [xoffset, yoffset] = counter_offset();
