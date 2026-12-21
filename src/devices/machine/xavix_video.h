@@ -58,6 +58,7 @@ public:
 
 	virtual void map(address_map &map) ATTR_COLD;
 	virtual u32 screen_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect);
+	void observe_bus_read(u16 address, u8 data);
 	u8 read_low_bus_bypass(u32 address);
 	fetch_demand scanline_fetches(int ahead = 0) const;
 	int fetch_origin() const { return -counter_offset().first * PICTURE_PIXEL_CLOCKS; }
@@ -350,6 +351,8 @@ private:
 	static const std::array<std::array<double, 2>, 48> HUE_IQ;
 
 	template <palette_plane Plane> void graphics_palram_w(offs_t offset, u8 data);
+	void drive_bus(u8 data);
+	u8 video_bus_r();
 	u8 spriteram_r(offs_t offset);
 	void spriteram_w(offs_t offset, u8 data);
 	void spriteram_cpu_w(offs_t offset, u8 data);
@@ -397,6 +400,8 @@ private:
 	void draw_tile_line(const rectangle &cliprect, const tile_data &tile, int xpos, int ypos, int line, int xoffset);
 
 	required_memory_region m_gfx_region;
+	u8 m_bus_data;
+	attotime m_bus_expiry;
 	rectangle m_raster_visible;
 	emu_timer *m_vblank_start_timer;
 	emu_timer *m_vblank_end_timer;

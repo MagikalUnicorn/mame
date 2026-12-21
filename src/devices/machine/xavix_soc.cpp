@@ -743,6 +743,10 @@ u8 xavix_soc_device::cpu_bus_read(u32 address, u8 &data)
 			m_bus->before_cpu_access(clocks);
 		data = sample_external_data(clocks, data);
 	}
+	else if ((u16(address) >= 0x6000) && (u16(address) < 0x6ffc))
+	{
+		m_video->observe_bus_read(u16(address), data);
+	}
 
 	// Undriven register bits retain the preceding CPU byte, including the
 	// dummy read during an indexed page crossing.

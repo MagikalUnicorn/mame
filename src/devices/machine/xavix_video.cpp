@@ -33,6 +33,20 @@
 #include "logmacro.h"
 
 
+namespace {
+
+// These addresses leave the original XaviX video data bus undriven.
+constexpr std::pair<u16, u16> VIDEO_BUS_GAPS[] =
+{
+	{ 0x6a20, 0x6fc7 },
+	{ 0x6fd9, 0x6fdf },
+	{ 0x6ff3, 0x6ff3 },
+	{ 0x6ff7, 0x6ff7 }
+};
+
+} // anonymous namespace
+
+
 DEFINE_DEVICE_TYPE(XAVIX_VIDEO, xavix_video_device, "xavix_video", "XaviX Video")
 DEFINE_DEVICE_TYPE(XAVIX2000_VIDEO, xavix2000_video_device, "xavix2000_video", "XaviX2000 Video")
 DEFINE_DEVICE_TYPE(SUPERXAVIX_VIDEO, superxavix_video_device, "superxavix_video", "SuperXaviX Video")
@@ -133,10 +147,8 @@ void xavix_video_device::map(address_map &map)
 	map(0x6ff0, 0x6ff2).w(FUNC(xavix_video_device::color_effect_w));
 	if (type() == XAVIX_VIDEO)
 	{
-		// Reads one page below the feedback and colour registers return
-		// all ones on original XaviX. The nearby $6ef8 and $6ef9 read zero.
-		map(0x6eec, 0x6eee).lr8(NAME([] () -> u8 { return 0xff; }));
-		map(0x6ef0, 0x6ef2).mirror(0x0004).lr8(NAME([] () -> u8 { return 0xff; }));
+		for (auto const &[first, last] : VIDEO_BUS_GAPS)
+			map(first, last).r(FUNC(xavix_video_device::video_bus_r));
 
 		// Feedback reads return zero even after nonzero writes.
 		map(0x6fec, 0x6fee).lr8(NAME([] () -> u8 { return 0; }));
@@ -258,6 +270,8 @@ void xavix_video_device::device_start()
 	save_item(NAME(m_sprite_dma_ctrl));
 	if (type() == XAVIX_VIDEO)
 	{
+		save_item(NAME(m_bus_data));
+		save_item(NAME(m_bus_expiry));
 		save_item(NAME(m_sprite_dma_shared));
 		save_item(NAME(m_sprite_dma_cpu_started));
 		save_item(NAME(m_sprite_dma_write));
@@ -314,6 +328,8 @@ void superxavix_video_device::device_start()
 
 void xavix_video_device::device_reset()
 {
+	m_bus_data = 0xff;
+	m_bus_expiry = attotime::zero;
 	m_sprite_read_latch = 0;
 	m_graphics_palette_read_latch = 0;
 	m_video_ctrl = 0;
@@ -432,6 +448,7 @@ void xavix_video_device::graphics_palram_w(offs_t offset, u8 data)
 {
 	screen().update_partial(screen().vpos());
 
+	drive_bus(data);
 	m_graphics_palette_read_latch = data;
 	if constexpr (Plane == palette_plane::SH)
 	{
@@ -536,6 +553,7 @@ u8 xavix_video_device::spriteram_r(offs_t offset)
 void xavix_video_device::spriteram_cpu_w(offs_t offset, u8 data)
 {
 	screen().update_partial(screen().vpos());
+	drive_bus(data);
 	m_sprite_read_latch = data;
 	// On the shared bus the DMA destination wins and both bytes drive the data lines.
 	if (sprite_dma_active() && m_sprite_dma_shared && !machine().side_effects_disabled())
@@ -611,6 +629,8 @@ void xavix_video_device::segment_regs_w(offs_t offset, u8 data)
 {
 	if (m_segment_regs[offset] != data)
 		screen().update_partial(screen().vpos());
+	// Unlike sprite and palette RAM, a segment write exposes the old byte.
+	drive_bus(m_segment_regs[offset]);
 	m_segment_regs[offset] = data;
 }
 
@@ -883,6 +903,34 @@ void xavix_video_device::text_array_w(offs_t offset, u8 data)
 		m_text_array[(offset >> 10) - 1] = data;
 }
 
+
+void xavix_video_device::observe_bus_read(u16 address, u8 data)
+{
+	// Reading an undriven address does not refresh the data lines.
+	for (auto const &[first, last] : VIDEO_BUS_GAPS)
+	{
+		if ((address >= first) && (address <= last))
+			return;
+	}
+
+	drive_bus(data);
+}
+
+void xavix_video_device::drive_bus(u8 data)
+{
+	if ((type() != XAVIX_VIDEO) || machine().side_effects_disabled())
+		return;
+
+	// The individual bits rise at slightly different times on original
+	// XaviX. Approximate the measured decay with one interval for the byte.
+	m_bus_data = data;
+	m_bus_expiry = machine().time() + attotime::from_usec(500);
+}
+
+u8 xavix_video_device::video_bus_r()
+{
+	return machine().time() < m_bus_expiry ? m_bus_data : 0xff;
+}
 
 u8 xavix_video_device::read_low_bus_bypass(u32 address)
 {
