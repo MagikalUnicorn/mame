@@ -749,6 +749,12 @@ void xavix_video_device::grant_sprite_dma(u32 bytes, u32 clocks, bool shared)
 	// Distribute the grants within the CPU access, finishing before its
 	// next bus cycle can sample the byte count or write to sprite RAM.
 	m_sprite_dma_shared = shared;
+	if (!bytes)
+	{
+		// The CPU owns this slot. Resume after it if no further request arrives.
+		m_sprite_dma_timer->adjust(clocks_to_attotime(clocks - 1 + xavix_device::CLOCK_DIVIDER + SPRITE_DMA_BYTE_CLOCKS));
+		return;
+	}
 	attotime const interval = clocks_to_attotime(clocks - 1) / bytes;
 	m_sprite_dma_timer->adjust(interval, bytes, interval);
 }

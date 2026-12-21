@@ -143,6 +143,7 @@ void xavix_bus_device::device_start()
 		save_item(NAME(m_first_dma_byte));
 		save_item(NAME(m_low_dma_irq_clocks));
 		save_item(NAME(m_sprite_dma_phase));
+		save_item(NAME(m_sprite_dma_slots));
 		save_item(NAME(m_sprite_dma_requested));
 	}
 	else if (m_generation == xavix_generation::SUPER_XAVIX)
@@ -223,6 +224,7 @@ void xavix_bus_device::device_reset()
 		m_first_dma_byte = false;
 		m_low_dma_irq_clocks = xavix_device::CLOCK_DIVIDER;
 		m_sprite_dma_phase = 0;
+		m_sprite_dma_slots = 0;
 		m_sprite_dma_requested = false;
 		screen_device &screen = m_video->screen();
 		m_line_clocks = xavix_soc_device::rounded_master_clocks(*this, screen.scan_period());
@@ -1169,6 +1171,29 @@ u8 xavix_bus_device::cpu_access(u8 access_clocks, bool forced_wait)
 				// Switching to wait states cannot withdraw an outstanding shared grant.
 				u32 const period = (shared || !forced_wait) ? 2 : 4;
 				grants = (xavix_device::CLOCK_DIVIDER + wait) / period;
+			}
+		}
+
+		// With wait states, sustained internal transfers lose one of every
+		// 42 four-clock slots to the higher priority client. Count from the
+		// first contention because the initial hardware phase is unknown.
+		if (!was_requested || shared || cpu_clocks || !forced_wait)
+		{
+			m_sprite_dma_slots = 0;
+		}
+		else if (++m_sprite_dma_slots == 42)
+		{
+			m_sprite_dma_slots = 0;
+			if (cpu_first)
+			{
+				grants = 0;
+			}
+			else
+			{
+				// The CPU retries in the following slot.
+				wait += 4;
+				++grants;
+				++m_sprite_dma_slots;
 			}
 		}
 
