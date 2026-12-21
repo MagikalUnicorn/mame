@@ -26,6 +26,8 @@ public:
 		if (m_audio_input_count <= input)
 			m_audio_input_count = input + 1;
 	}
+	auto wait_callback() { return m_wait_cb.bind(); }
+	auto access_phase_callback() { return m_access_phase_cb.bind(); }
 	auto irq_callback() { return m_irq_cb.bind(); }
 
 	template <u32 Channel> auto input_callback() { return m_input_cb[Channel].bind(); }
@@ -49,6 +51,12 @@ private:
 	static constexpr u32 ORIGINAL_CONVERSION_EDGES = 9;
 	static constexpr std::array<u16, 8> XAVIX2000_RELOAD_COUNTS = { 511, 1024, 2047, 22, 31, 63, 127, 255 };
 
+	struct access_time
+	{
+		u64 begin;
+		u64 end;
+	};
+
 	u8 data_r();
 	u8 ctrl_r();
 	void ctrl_w(u8 data);
@@ -59,19 +67,22 @@ private:
 
 	u8 sample_input();
 	u64 current_clock() const;
+	access_time access_clocks();
 	u32 original_half_period(u8 rate) const;
 	void schedule_original_completion();
+	void check_original_completion(u64 now);
 	void advance_original(u64 clocks);
 	u32 clocks_to_completion() const;
 	void advance(u64 clocks);
-	void start_conversion();
+	void start_conversion(bool busy);
 	void synchronize(u64 now);
 	void schedule_conversion();
 	void update_irq();
 	u8 status() const;
 	TIMER_CALLBACK_MEMBER(conversion_tick);
-	TIMER_CALLBACK_MEMBER(original_conversion_complete);
 
+	devcb_read_line m_wait_cb;
+	devcb_read8 m_access_phase_cb;
 	devcb_write_line m_irq_cb;
 	devcb_read8::array<8> m_input_cb;
 
@@ -96,7 +107,7 @@ private:
 	device_delegate<u64 (u64)> m_update_cb;
 	u64 m_update_order;
 	u64 m_next_conversion;
-	emu_timer *m_original_completion_timer;
+	u64 m_original_completion_clock;
 	sound_stream *m_audio_stream;
 	std::array<u8, 8> m_audio_channel;
 	std::array<u8, 8> m_audio_sample;

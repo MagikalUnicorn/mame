@@ -38,6 +38,8 @@ DEFINE_DEVICE_TYPE(XAVIX_ADC, xavix_adc_device, "xavix_adc", "XaviX ADC")
 xavix_adc_device::xavix_adc_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock, xavix_generation generation)
 	: device_t(mconfig, XAVIX_ADC, tag, owner, clock)
 	, device_sound_interface(mconfig, *this)
+	, m_wait_cb(*this, 0)
+	, m_access_phase_cb(*this, 0)
 	, m_irq_cb(*this)
 	, m_input_cb(*this, 0xff)
 	, m_generation(generation)
@@ -49,6 +51,7 @@ xavix_adc_device::xavix_adc_device(const machine_config &mconfig, const char *ta
 	, m_update_cb(*this)
 	, m_update_order(0)
 	, m_next_conversion(~u64(0))
+	, m_original_completion_clock(0)
 	, m_audio_channel{ 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff }
 	, m_audio_input_count(0)
 {
@@ -75,7 +78,7 @@ void xavix_adc_device::device_start()
 	}
 	if (m_generation == xavix_generation::ORIGINAL)
 	{
-		m_original_completion_timer = timer_alloc(FUNC(xavix_adc_device::original_conversion_complete), this);
+		save_item(NAME(m_original_completion_clock));
 		save_item(NAME(m_original_phase));
 	}
 	if (m_audio_input_count)
@@ -102,7 +105,7 @@ void xavix_adc_device::device_reset()
 {
 	// Reset retains the conversion stage reached before the clock stops.
 	if (m_generation == xavix_generation::ORIGINAL)
-		m_original_completion_timer->adjust(attotime::never);
+		m_original_completion_clock = 0;
 	else if (m_converter_state)
 		synchronize(current_clock());
 
@@ -122,24 +125,24 @@ void xavix_adc_device::device_reset()
 	m_audio_sample.fill(0x80);
 	update_irq();
 	// An initial conversion supplies the result that epo_quiz polls at boot.
-	start_conversion();
+	start_conversion(false);
 	schedule_conversion();
 }
 
-void xavix_adc_device::start_conversion()
+void xavix_adc_device::start_conversion(bool busy)
 {
 	if (m_generation == xavix_generation::ORIGINAL)
 	{
 		// Start resets the divider. Once the input is held, another
 		// Start preserves both the sample and the conversion progress.
 		m_original_phase = 0;
-		// Busy includes the clock between the last converter edge and DONE.
-		if (!m_original_completion_timer->enabled())
+		if (!busy)
 		{
 			m_request_pending = true;
 			m_countdown = ORIGINAL_CONVERSION_EDGES;
 		}
-		schedule_original_completion();
+		if (m_countdown)
+			schedule_original_completion();
 	}
 	else
 	{
@@ -155,12 +158,12 @@ u32 xavix_adc_device::original_half_period(u8 rate) const
 void xavix_adc_device::schedule_original_completion()
 {
 	// The selected divider bit rises after a half-period, then once per
-	// period. Publish one master clock after the last edge, rounded up
-	// to the CPU boundary where DATA, DONE and IRQ become visible.
+	// period. DATA, DONE and IRQ become visible one master clock later
+	// than the final converter edge.
 	u32 const half = original_half_period(m_rate_select);
 	u32 const phase = (m_original_phase + half) % (2 * half);
 	u32 const clocks = m_countdown ? m_countdown * 2 * half - phase + 1 : 1;
-	m_original_completion_timer->adjust(xavix_device::cpu_cycle_delay(clock(), clocks));
+	m_original_completion_clock = m_last_update_ticks + clocks;
 }
 
 void xavix_adc_device::advance_original(u64 clocks)
@@ -267,8 +270,12 @@ void xavix_adc_device::advance(u64 clocks)
 	}
 }
 
-TIMER_CALLBACK_MEMBER(xavix_adc_device::original_conversion_complete)
+void xavix_adc_device::check_original_completion(u64 now)
 {
+	if (!m_original_completion_clock || now < m_original_completion_clock)
+		return;
+
+	m_original_completion_clock = 0;
 	m_countdown = 0;
 	m_converter_result = m_converter_sample;
 	m_result = m_converter_result;
@@ -283,6 +290,17 @@ u64 xavix_adc_device::current_clock() const
 	return attotime_to_clocks(machine().time());
 }
 
+xavix_adc_device::access_time xavix_adc_device::access_clocks()
+{
+	// DMA can also access these registers, outside a CPU cycle.
+	u64 const now = current_clock();
+	if (m_generation != xavix_generation::ORIGINAL || !machine().scheduler().currently_executing())
+		return { now, now };
+
+	u64 const begin = now + m_access_phase_cb();
+	return { begin, begin + m_wait_cb() };
+}
+
 void xavix_adc_device::synchronize(u64 now)
 {
 	// A CPU register access can precede a timer callback that already ran a
@@ -290,19 +308,42 @@ void xavix_adc_device::synchronize(u64 now)
 	if (now > m_last_update_ticks)
 	{
 		if (m_generation == xavix_generation::ORIGINAL)
+		{
 			advance_original(now - m_last_update_ticks);
+			check_original_completion(now);
+		}
 		else
 			advance(now - m_last_update_ticks);
 		m_last_update_ticks = now;
 	}
 	// A masked conversion cannot change the IRQ line. Reasserting its
 	// inactive level on every camera sample would synchronise the CPU.
-	if (m_generation == xavix_generation::ORIGINAL || BIT(m_ctrl, 5))
+	if (m_generation != xavix_generation::ORIGINAL && BIT(m_ctrl, 5))
 		update_irq();
 }
 
 void xavix_adc_device::schedule_conversion()
 {
+	if (m_generation == xavix_generation::ORIGINAL)
+	{
+		// The scheduler advances in whole CPU cycles. Register accesses also
+		// check the exact master clock within the current cycle.
+		if (m_result_pending)
+		{
+			m_conversion_timer->adjust(clocks_to_attotime(m_last_update_ticks + 1) - machine().time());
+			return;
+		}
+
+		u64 const when = m_request_pending
+				? m_last_update_ticks + original_half_period(m_rate_select) - m_original_phase
+				: m_original_completion_clock;
+		if (when)
+			m_conversion_timer->adjust(xavix_device::cpu_cycle_delay(clock(), when - current_clock()));
+		else
+			m_conversion_timer->adjust(attotime::never);
+		return;
+	}
+
 	u32 const phase_mask = m_converter_clock_divider - 1;
 	u32 const half_period = m_converter_clock_divider / 2;
 
@@ -312,7 +353,7 @@ void xavix_adc_device::schedule_conversion()
 	if (m_converter_state || m_conversion_pulse)
 	{
 		u32 const edge = ((half_period - 1 - m_clock_phase) & phase_mask) + 1;
-		if (m_conversion_pulse || m_generation == xavix_generation::ORIGINAL)
+		if (m_conversion_pulse)
 			clocks = std::min(clocks, edge);
 		else if (m_converter_state <= 10)
 		{
@@ -322,18 +363,7 @@ void xavix_adc_device::schedule_conversion()
 			clocks = std::min(clocks, edge + (next - m_converter_state) * m_converter_clock_divider);
 		}
 	}
-	if (m_generation == xavix_generation::ORIGINAL)
-	{
-		if (m_request_pending && !m_result_pending)
-		{
-			// Synchronise the hold on a CPU boundary so the timer cannot
-			// run ahead of a write immediately preceding the first edge.
-			u32 const remaining = original_half_period(m_rate_select) - m_original_phase;
-			m_conversion_timer->adjust(xavix_device::cpu_cycle_delay(clock(), remaining));
-			return;
-		}
-	}
-	else if (m_countdown && !BIT(m_ctrl, 7))
+	if (m_countdown && !BIT(m_ctrl, 7))
 	{
 		clocks = std::min(clocks, clocks_to_completion());
 	}
@@ -374,33 +404,45 @@ void xavix_adc_device::internal_update(u64 now)
 u8 xavix_adc_device::data_r()
 {
 	if (!machine().side_effects_disabled())
+	{
+		if (m_original_completion_clock)
+			check_original_completion(access_clocks().end);
 		LOG("%s: data_r %02x\n", machine().describe_context(), m_result);
+	}
 	return m_result;
 }
 
 u8 xavix_adc_device::status() const
 {
 	if (m_generation == xavix_generation::ORIGINAL)
-		return (m_ctrl & 0x3f) | (m_original_completion_timer->enabled() ? 0x40 : 0x80);
+		return (m_ctrl & 0x3f) | (m_original_completion_clock ? 0x40 : 0x80);
 	return m_ctrl | ((m_conversion_pulse || !BIT(m_ctrl, 7)) ? 0x40 : 0);
 }
 
 u8 xavix_adc_device::ctrl_r()
 {
 	if (!machine().side_effects_disabled())
+	{
+		if (m_original_completion_clock)
+			check_original_completion(access_clocks().end);
 		LOG("%s: ctrl_r %02x\n", machine().describe_context(), status());
+	}
 	return status();
 }
 
 void xavix_adc_device::ctrl_w(u8 data)
 {
 	LOG("%s: ctrl_w %02x\n", machine().describe_context(), data);
-	synchronize(current_clock());
+	// Start tests BUSY before the forced wait. The divider resets on the
+	// later edge, even if the previous conversion was still busy.
+	access_time const access = access_clocks();
+	bool const busy = access.begin < m_original_completion_clock;
+	synchronize(access.end);
 	// Bit 7 acknowledges the pending IRQ. Start alone leaves it pending.
 	u8 const previous = m_ctrl;
 	m_ctrl = (BIT(data, 7) ? 0 : (m_ctrl & 0x80)) | (data & 0x3f);
 	if (BIT(data, 6))
-		start_conversion();
+		start_conversion(busy);
 	// A selection write on the final tracking edge participates in the sample.
 	if (m_capture_edge)
 		m_converter_sample = sample_input();
@@ -428,7 +470,7 @@ u8 xavix_adc_device::rate_select_r()
 void xavix_adc_device::rate_select_w(u8 data)
 {
 	LOG("%s: rate_select_w %02x\n", machine().describe_context(), data);
-	synchronize(current_clock());
+	synchronize(access_clocks().end);
 	data &= 0x07;
 	if (m_rate_select != data)
 	{
