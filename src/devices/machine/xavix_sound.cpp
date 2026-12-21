@@ -98,14 +98,22 @@ void xavix_sound_device::device_start()
 		save_item(NAME(m_envelope_data));
 		save_item(NAME(m_wave_latch));
 		save_item(NAME(m_wave_target));
-		save_item(NAME(m_slot_divider));
 		save_item(NAME(m_frame_clocks));
-		save_item(NAME(m_envelope_latch));
 		save_item(NAME(m_envelope.carry));
 		save_item(NAME(m_envelope.mode));
 		save_item(NAME(m_frame_total.left));
 		save_item(NAME(m_frame_total.right));
 	}
+
+	save_item(NAME(m_envelope_latch));
+	save_item(NAME(m_slot_divider));
+	save_item(NAME(m_control_step));
+	save_item(NAME(m_control_value));
+	save_item(NAME(m_control_mode));
+	save_item(NAME(m_control_borrow));
+	save_item(NAME(m_last_tempo_irq_clock));
+	save_item(NAME(m_last_tempo_irq));
+	save_item(NAME(m_tempo_irq_was_set));
 
 	// At reset each voice slot spans 16 master clocks. One complete scan
 	// produces one stream sample (about 167.8 kHz with the NTSC clock).
@@ -185,6 +193,13 @@ void xavix_sound_device::device_reset()
 	m_work_page = 0x02; // rad_bb relies on this default without initializing the register
 	m_rate_divider = 0x0f;
 	m_slot_divider = m_rate_divider;
+	m_control_step = 0;
+	m_control_value = 0;
+	m_control_mode = ENVELOPE_DIRECT;
+	m_control_borrow = false;
+	m_last_tempo_irq_clock = 0;
+	m_last_tempo_irq = 0;
+	m_tempo_irq_was_set = false;
 	m_frame_clocks = 0;
 	m_control_slot = 0;
 	m_frame_phase = 0;
@@ -381,6 +396,10 @@ u8 xavix_sound_device::irq_status_r()
 	// UK e-kara carts check the upper nibble for sound-timer IRQ source.
 	if (!machine().side_effects_disabled())
 		synchronize();
+	// A stream update can already have processed the next borrow while
+	// the CPU is finishing an earlier bus access.
+	if (current_clock() < m_last_tempo_irq_clock && !m_tempo_irq_was_set)
+		return m_irq_status & ~m_last_tempo_irq;
 	return m_irq_status;
 }
 
@@ -392,7 +411,14 @@ void xavix_sound_device::irq_status_w(u8 data)
 	const u8 new_enable = data & 0x0f;
 	m_irq_status = (m_irq_status & 0xf0) | new_enable;
 	reschedule_tempo_timers();
-	const u8 clear_mask = data & 0xf0;
+	// A counter borrow on the acknowledgement edge sets its flag even
+	// when the same write disables that timer.
+	u8 clear_mask = data & 0xf0;
+	if ((clear_mask & m_last_tempo_irq) && current_clock() <= m_last_tempo_irq_clock)
+	{
+		m_tempo_irq_was_set = false;
+		clear_mask &= ~m_last_tempo_irq;
+	}
 	m_irq_status &= ~clear_mask;
 	LOGMASKED(LOG_TEMPO, "%s: [irq] status_w %02x old_en=%02x new_en=%02x clear=%02x pending=%02x\n",
 		machine().describe_context(), data, old_enable, new_enable, clear_mask >> 4, m_irq_status >> 4);
@@ -701,10 +727,11 @@ void xavix_sound_device::advance_to(u64 now)
 	u64 phases = m_frame_phase + elapsed;
 	for (;;)
 	{
-		if (m_frame_phase <= TEMPO_PHASE && phases > TEMPO_PHASE)
+		if (short_control_slot() || (m_frame_phase <= BEGIN_ENVELOPE_PHASE && phases > TEMPO_PHASE))
 		{
 			auto const &order = m_output_stage.parallel() ? PARALLEL_VOICE_ORDER : MULTIPLEX_VOICE_ORDER;
-			advance_tempo(order[m_control_slot]);
+			u64 const clock = phases > TEMPO_PHASE ? m_next_phase - (phases - TEMPO_PHASE) * period : 0;
+			advance_tempo(order[m_control_slot], m_frame_phase, u32(std::min<u64>(phases, VOICE_COUNT)), clock);
 		}
 		if (phases < VOICE_COUNT)
 		{
@@ -719,26 +746,107 @@ void xavix_sound_device::advance_to(u64 now)
 		m_frame_phase = 0;
 	}
 	m_frame_phase = phases;
+	m_slot_divider = m_rate_divider;
 }
 
-void xavix_sound_device::advance_tempo(u32 voice_index)
+bool xavix_sound_device::short_control_slot() const
 {
-	// On original XaviX, dividers 0-2 can change all four counters of an
-	// enabled timer even at rate zero without any CPU reads.
-	// TODO: Model these updates independently of the normal tempo step.
-	voice_state &voice = m_voice[voice_index];
-	u32 const timer = voice_index & (TEMPO_TIMER_COUNT - 1);
-	if (BIT(m_irq_status, timer))
+	// A divider change takes effect at the next reload.
+	return m_slot_divider < 3 || m_rate_divider < 3;
+}
+
+void xavix_sound_device::advance_tempo(u32 voice_index, u32 first, u32 end, u64 clock)
+{
+	voice_state const &voice = m_voice[voice_index];
+	u16 const step = u16(m_tempo_rate[voice_index & (TEMPO_TIMER_COUNT - 1)]) << 6;
+	if (!short_control_slot())
 	{
-		const u16 step = u16(m_tempo_rate[timer]) << 6;
-		const bool borrow = voice.tempo_counter < step;
-		voice.tempo_counter -= step;
-		if (voice_index < std::size(m_tempo_timer) && borrow)
+		if (first <= TEMPO_PHASE && end > TEMPO_PHASE)
+			commit_tempo(voice_index, voice.tempo_counter - step, voice.tempo_counter < step, clock);
+		if (first <= BEGIN_ENVELOPE_PHASE && end > BEGIN_ENVELOPE_PHASE)
 		{
-			m_irq_status |= 0x10 << voice_index;
-			LOGMASKED(LOG_TEMPO, "[tempo] %u latch pending=%02x\n", voice_index, m_irq_status >> 4);
-			update_irq();
+			m_control_mode = BIT(voice.envelope_control, 4, 2);
+			m_control_borrow = voice.envelope_state < (voice.envelope_control & 0xff00);
 		}
+		return;
+	}
+
+	// Short slots skip operand loads. The arithmetic continues between
+	// tempo writes and even when a timer's counter write is disabled.
+	auto const &order = m_output_stage.parallel() ? PARALLEL_VOICE_ORDER : MULTIPLEX_VOICE_ORDER;
+	voice_state const &previous = m_voice[order[(m_control_slot - 1U) & (VOICE_COUNT - 1)]];
+	for (u32 phase = first; phase < end; phase++)
+	{
+		u8 const divider = phase == first ? m_slot_divider : m_rate_divider;
+		if (!divider)
+		{
+			// With a single clock, the counter write uses the following
+			// phase's data and the preceding borrow is still present.
+			if (phase == TEMPO_PHASE)
+				commit_tempo(voice_index, voice.active ? m_control_value : u8(m_envelope_latch), m_control_borrow, clock);
+			continue;
+		}
+		if (divider >= 3)
+		{
+			// A read on the reload clock still uses the previous phase.
+			u32 const source = (phase - (divider == 3 ? 1U : 0U)) & (VOICE_COUNT - 1);
+			voice_state const &input = source > phase ? previous : voice;
+			u16 const control = source > BEGIN_ENVELOPE_PHASE ? input.volume : input.envelope_control;
+			if (phase <= BEGIN_ENVELOPE_PHASE)
+			{
+				m_control_step = BIT(phase, 0) ? (control & 0xff00) : step;
+				m_control_mode = BIT(control, 4, 2);
+			}
+			else
+				m_control_step = control;
+		}
+
+		if (divider >= 2)
+		{
+			// At divider 2, phase 6 reads the envelope state selected in phase 5.
+			u32 const source = (phase - (divider == 2 ? 1U : 0U)) & (VOICE_COUNT - 1);
+			voice_state const &input = source > phase ? previous : voice;
+			if (source <= BEGIN_ENVELOPE_PHASE)
+				m_control_value = BIT(source, 0) ? input.envelope_state : input.tempo_counter;
+			else if (BIT(source, 0) && m_control_mode == ENVELOPE_DECAY)
+				m_control_value = input.volume;
+			else
+				m_control_value = input.envelope_address[BIT(source, 0)];
+		}
+
+		if (phase <= BEGIN_ENVELOPE_PHASE)
+		{
+			m_control_borrow = m_control_value < m_control_step;
+			m_control_value -= m_control_step;
+			if (phase == TEMPO_PHASE)
+				commit_tempo(voice_index, m_control_value, m_control_borrow, clock);
+		}
+		else if (m_control_mode == ENVELOPE_DECAY)
+			m_control_value = decay_pair(m_control_value);
+		else if (m_control_borrow)
+		{
+			if (m_control_mode == ENVELOPE_LOOPING)
+				m_control_value = (m_control_value & 0xfff0) | ((m_control_value + 1) & 0x000f);
+			else if (m_control_mode != ENVELOPE_ONE_SHOT || u8(m_control_step >> (BIT(phase, 0) * 8)))
+				m_control_value++;
+		}
+	}
+}
+
+void xavix_sound_device::commit_tempo(u32 voice_index, u16 value, bool borrow, u64 clock)
+{
+	if (!BIT(m_irq_status, voice_index & (TEMPO_TIMER_COUNT - 1)))
+		return;
+
+	m_voice[voice_index].tempo_counter = value;
+	if (voice_index < std::size(m_tempo_timer) && borrow)
+	{
+		m_last_tempo_irq_clock = clock;
+		m_last_tempo_irq = 0x10 << voice_index;
+		m_tempo_irq_was_set = bool(m_irq_status & m_last_tempo_irq);
+		m_irq_status |= m_last_tempo_irq;
+		LOGMASKED(LOG_TEMPO, "[tempo] %u latch pending=%02x\n", voice_index, m_irq_status >> 4);
+		update_irq();
 	}
 }
 
@@ -983,7 +1091,11 @@ void xavix_sound_device::run_control_phase(u32 voice_index, u32 phase, envelope_
 			}
 		}
 		if (preset)
-			voice.envelope_state = uses_bus_arbitration() ? u8(m_envelope_latch) : descriptor_byte_r(voice_index, DESCRIPTOR_ENVELOPE_BANK);
+		{
+			if (!uses_bus_arbitration())
+				m_envelope_latch = descriptor_byte_r(voice_index, DESCRIPTOR_ENVELOPE_BANK);
+			voice.envelope_state = u8(m_envelope_latch);
+		}
 		break;
 
 	default:
@@ -1022,6 +1134,10 @@ void xavix_sound_device::advance_envelope(u32 voice_index, output_channel channe
 		address = decay_pair(decay_source);
 		break;
 	}
+
+	if (!uses_bus_arbitration() && channel == OUTPUT_LEFT
+			&& (envelope.mode == ENVELOPE_DIRECT || (envelope.carry && envelope.mode != ENVELOPE_DECAY)))
+		m_envelope_latch = volume;
 }
 
 constexpr u16 xavix_sound_device::decay_pair(u16 value)
@@ -1245,7 +1361,7 @@ void xavix_sound_device::reschedule_tempo_timers(u8 timer_mask)
 			continue;
 
 		const u16 step = u16(m_tempo_rate[index]) << 6;
-		if (!BIT(m_irq_status, index) || !step)
+		if (!BIT(m_irq_status, index) || (!step && !short_control_slot()))
 		{
 			m_tempo_timer[index]->adjust(attotime::never, index);
 			continue;
@@ -1261,7 +1377,7 @@ void xavix_sound_device::reschedule_tempo_timers(u8 timer_mask)
 		u32 const target = target_slot * VOICE_COUNT + TEMPO_PHASE;
 		u32 const current = m_control_slot * VOICE_COUNT + m_frame_phase;
 		u64 const phases = ((target - current) & (scan_phases - 1))
-			+ (u64(m_voice[index].tempo_counter) / step) * scan_phases;
+			+ (short_control_slot() ? 0 : u64(m_voice[index].tempo_counter) / step) * scan_phases;
 		u64 const deadline = m_next_phase + phases * (m_rate_divider + 1);
 		m_tempo_timer[index]->adjust(clocks_to_attotime(deadline) - machine().time(), index);
 	}

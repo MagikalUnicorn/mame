@@ -277,7 +277,9 @@ private:
 	TIMER_CALLBACK_MEMBER(request_tick);
 	void request_sample(request_type type, u32 address, u8 data = 0);
 	void advance_to(u64 now);
-	void advance_tempo(u32 voice_index);
+	bool short_control_slot() const;
+	void advance_tempo(u32 voice_index, u32 first, u32 end, u64 clock);
+	void commit_tempo(u32 voice_index, u16 value, bool borrow, u64 clock);
 	void render_slots(u64 next_frame, u32 first, u32 end);
 	voice_output advance_wave(u32 voice);
 	void run_control_phase(u32 voice, u32 phase, envelope_update &envelope);
@@ -314,6 +316,13 @@ private:
 	voice_state m_voice[VOICE_COUNT];
 	u8 m_voice_read_latch;
 	u8 m_tempo_rate[TEMPO_TIMER_COUNT];
+	u16 m_control_step;
+	u16 m_control_value;
+	u8 m_control_mode;
+	bool m_control_borrow;
+	u64 m_last_tempo_irq_clock;
+	u8 m_last_tempo_irq;
+	bool m_tempo_irq_was_set;
 	u8 m_irq_status;
 	u8 m_work_page;
 	u8 m_rate_divider;
