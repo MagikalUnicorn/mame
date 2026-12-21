@@ -454,6 +454,13 @@ void xavix_adc_device::rate_select_w(u8 data)
 				if (!(m_original_phase & old_half) || intermediate_low)
 					--m_countdown;
 			}
+			else if ((previous == 0) && (data == 3) && !m_request_pending)
+			{
+				// Switching from rate 0 to 3 also clocks the converter with
+				// both taps low, unless the old tap just fell on this clock.
+				if (!(m_original_phase & old_half) && !((m_original_phase - 1) & old_half))
+					--m_countdown;
+			}
 			schedule_original_completion();
 		}
 	}
