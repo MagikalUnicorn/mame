@@ -14,7 +14,7 @@
       per-line counter changes.
     - Verify output delay, sampling phase and NTSC/PAL bitmap origins on
       hardware.
-    - Verify page zero as a tile source outside original XaviX mode 0.
+    - Verify tile plane selection at page zero on XaviX2000 and SuperXaviX.
     - Recheck the remaining arena-boundary discrepancies in Monster
       Truck, Snowboard and Taito Nostalgia.
 
@@ -437,8 +437,8 @@ u32 xavix_video_device::for_each_tile(int layer, int first, int last, Visitor &&
 	u8 const mode = regs[TILEMAP_CTRL] & 0x07;
 	u8 const attribute_source = regs[TILEMAP_CTRL] & (TILEMAP_ATTRIBUTES | TILEMAP_INLINE_HEADER);
 	bool const use_inline_header = attribute_source == TILEMAP_INLINE_HEADER;
-	// In original XaviX 8-bit mode, page zero selects the start of internal RAM.
-	bool const read_low = regs[TILEMAP_PLANE_LOW] || ((mode == 0) && (type() == XAVIX_VIDEO));
+	// On original XaviX, page zero selects the start of internal RAM.
+	bool const read_low = regs[TILEMAP_PLANE_LOW] || (type() == XAVIX_VIDEO);
 
 	tile_data const defaults{
 		.address = 0,
