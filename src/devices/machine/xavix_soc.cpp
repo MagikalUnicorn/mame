@@ -818,7 +818,9 @@ u8 xavix_soc_device::version_r()
 	// Software uses this to select generation-dependent peripheral paths.
 	// Currently returns 0x10 for XaviX/XaviX2000 and 0x20 for SuperXaviX.
 	// maxheart also checks 0x21/0x22; anpanmdx accepts the 0x20-0x23 range.
-	// hikara checks 0x7f. The corresponding physical chip revisions are unconfirmed.
+	// hikara checks 0x7f. On one original XaviX, direct reads of $7ffd
+	// and $7ff8 returned 0x7f, but a page crossing could expose the
+	// preceding bus byte. The physical chip revisions remain unconfirmed.
 	return 0x10;
 }
 
