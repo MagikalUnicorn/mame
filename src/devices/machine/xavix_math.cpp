@@ -8,11 +8,10 @@
     SuperXaviX are modelled with shared operand and result registers.
     Software can also write the product bytes directly.
 
-    Arithmetic completes immediately in this model; result latency is not
-    modelled.
-
-    TODO:
-    - Model result latency if it becomes observable.
+    On original XaviX the next load sees the completed result. Consecutive
+    writes in a read-modify-write instruction can overlap. The multiplier
+    still uses the previous accumulator and the shifter has only partly
+    applied the first command. Later generations use immediate results.
 
 ***************************************************************************/
 
@@ -24,11 +23,45 @@
 #define VERBOSE 0
 #include "logmacro.h"
 
+namespace {
+
+// An original XaviX internal bus cycle takes three master clocks, or four
+// with a wait state.
+bool consecutive_writes(u64 clocks)
+{
+	return clocks == 3 || clocks == 4;
+}
+
+// A signed four-bit count selects the direction. Seven arithmetic right
+// shifts already fill the byte with its sign.
+u8 shift_distance(u8 control)
+{
+	u8 const distance = std::abs(util::sext(control, 4));
+	return BIT(control, 7) ? std::min<u8>(distance, 7) : distance;
+}
+
+u8 shift(u8 value, u8 control, u8 distance)
+{
+	bool const right = BIT(control, 3);
+	if (BIT(control, 7))
+	{
+		if (right)
+			return s8(value) >> distance;
+		return (value & 0x80) | ((value << distance) & 0x7f);
+	}
+	if (BIT(control, 6))
+		return std::rotl(value, right ? -distance : distance);
+	return right ? (value >> distance) : (value << distance);
+}
+
+} // anonymous namespace
+
 DEFINE_DEVICE_TYPE(XAVIX_MATH, xavix_math_device, "xavix_math", "XaviX Math Unit")
 
 xavix_math_device::xavix_math_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock, xavix_generation generation)
 	: device_t(mconfig, XAVIX_MATH, tag, owner, clock)
 	, m_generation(generation)
+	, m_access_clock_cb(*this, 0)
 	, m_open_bus_cb(*this, 0)
 {
 }
@@ -38,7 +71,11 @@ void xavix_math_device::map(address_map &map)
 	if (m_generation == xavix_generation::ORIGINAL)
 	{
 		map(0x0, 0x0).lr8(NAME([this] () -> u8 { return m_shift_ctrl | (m_open_bus_cb() & 0x30); })).w(FUNC(xavix_math_device::original_shift_w));
-		map(0x1, 0x1).lrw8(NAME([this] () { return m_shift_data; }), NAME([this] (u8 data) { m_shift_data = data; }));
+		map(0x1, 0x1).lrw8(NAME([this] () { return m_shift_data; }), NAME([this] (u8 data)
+		{
+			m_shift_data = data;
+			m_shift_clock = 0;
+		}));
 	}
 	else
 	{
@@ -56,6 +93,10 @@ void xavix_math_device::device_start()
 {
 	if (m_generation == xavix_generation::ORIGINAL)
 	{
+		save_item(NAME(m_shift_clock));
+		save_item(NAME(m_multiply_clock));
+		save_item(NAME(m_accumulator));
+		save_item(NAME(m_shift_input));
 		save_item(NAME(m_shift_ctrl));
 		save_item(NAME(m_shift_data));
 	}
@@ -68,6 +109,10 @@ void xavix_math_device::device_start()
 
 void xavix_math_device::device_reset()
 {
+	m_shift_clock = 0;
+	m_multiply_clock = 0;
+	m_accumulator = 0;
+	m_shift_input = 0;
 	m_shift_ctrl = 0;
 	m_shift_data = 0;
 	m_multiplier_ctrl = 0;
@@ -80,30 +125,25 @@ void xavix_math_device::device_reset()
 void xavix_math_device::original_shift_w(u8 data)
 {
 	LOG("%s: original_shift_w %02x\n", machine().describe_context(), data);
-	m_shift_ctrl = data & 0xcf;
-	u8 const count = BIT(data, 0, 3);
+	u8 const distance = shift_distance(data);
+	u64 const now = m_access_clock_cb();
+	u64 const elapsed = now - m_shift_clock;
+	if (consecutive_writes(elapsed))
+	{
+		// Only the low two bits of the distance contribute to a partial
+		// shift. Up to two steps finish before the next write. A step on
+		// the write boundary uses the new mode and direction.
+		u8 const steps = shift_distance(m_shift_ctrl) & 3;
+		u8 const done = std::min<u8>(steps, elapsed - 2);
+		m_shift_data = shift(m_shift_input, m_shift_ctrl, done);
+		if (steps > done && (distance & 3))
+			m_shift_data = shift(m_shift_data, data, 1);
+	}
 
-	// A signed four-bit count selects the direction. Signed shifts keep
-	// the original sign bit and take precedence over rotation.
-	if (BIT(data, 7))
-	{
-		if (BIT(data, 3))
-			m_shift_data = s8(m_shift_data) >> (8 - count);
-		else
-			m_shift_data = (m_shift_data & 0x80) | ((m_shift_data << count) & 0x7f);
-	}
-	else if (BIT(data, 6))
-	{
-		m_shift_data = std::rotl(m_shift_data, count);
-	}
-	else if (BIT(data, 3))
-	{
-		m_shift_data >>= 8 - count;
-	}
-	else
-	{
-		m_shift_data <<= count;
-	}
+	m_shift_clock = now;
+	m_shift_ctrl = data & 0xcf;
+	m_shift_input = m_shift_data;
+	m_shift_data = shift(m_shift_input, data, distance);
 }
 
 u8 xavix_math_device::shift_ctrl_r()
@@ -166,8 +206,6 @@ void xavix_math_device::multiplier_w(u8 data)
 {
 	LOG("%s: multiplier_w %02x\n", machine().describe_context(), data);
 	m_multiplier = data;
-	// TODO: Model result latency if it becomes observable.
-	// Monster Truck's self-test inserts four NOPs before reading the product.
 	multiply();
 }
 
@@ -181,6 +219,8 @@ u8 xavix_math_device::product_r(offs_t offset)
 
 void xavix_math_device::product_w(offs_t offset, u8 data)
 {
+	m_multiply_clock = 0;
+
 	// rad_madf writes the base address here before adding an indexed offset.
 	LOG("%s: product_w %d %02x\n", machine().describe_context(), offset, data);
 	if (offset)
@@ -195,14 +235,24 @@ void xavix_math_device::multiply()
 	// $c0 uses the operand written to $7ff3, as in epo_quiz.
 	// Bit 6 selects the operand even though it doesn't read back.
 	bool const accumulate = BIT(m_multiplier_ctrl, 7);
+	u16 accumulator = m_result;
+	if (m_generation == xavix_generation::ORIGINAL && accumulate)
+	{
+		// Both writes of a read-modify-write operation use the same
+		// accumulator, including the high byte fed back as an operand.
+		u64 const now = m_access_clock_cb();
+		u64 const elapsed = now - m_multiply_clock;
+		if (consecutive_writes(elapsed))
+			accumulator = m_accumulator;
+		m_multiply_clock = now;
+		m_accumulator = accumulator;
+	}
+
 	bool const feedback = m_generation == xavix_generation::ORIGINAL && accumulate && !BIT(m_multiplier_ctrl, 6);
-	u8 const operand = feedback ? (m_result >> 8) : m_multiplicand;
+	u8 const operand = feedback ? (accumulator >> 8) : m_multiplicand;
 	s16 const multiplicand = BIT(m_multiplier_ctrl, 1) ? s8(operand) : operand;
 	s16 const multiplier = BIT(m_multiplier_ctrl, 0) ? s8(m_multiplier) : m_multiplier;
 	u16 const result = u16(multiplicand * multiplier);
 
-	if (accumulate)
-		m_result += result;
-	else
-		m_result = result;
+	m_result = accumulate ? accumulator + result : result;
 }

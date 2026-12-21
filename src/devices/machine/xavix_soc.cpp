@@ -211,6 +211,8 @@ void xavix_soc_device::device_add_mconfig(machine_config &config)
 	m_maincpu->set_addrmap(AS_PROGRAM, *this, &xavix_soc_device::legacy_program_map);
 	m_maincpu->set_addrmap(xavix_device::AS_LOW_BUS, *this, &xavix_soc_device::xavix_lowbus_map);
 	configure_common(config, xavix_generation::ORIGINAL);
+	// The CPU carries partial cycles when an internal access takes four master clocks.
+	m_math->access_clock_callback().set([this] () { return rounded_master_clocks(*this, machine().time()) + m_maincpu->bus_phase(); });
 	m_math->open_bus_callback().set([this] () { return m_cpu_data; });
 	m_intc->open_bus_callback().set([this] () { return m_cpu_data; });
 	m_sound->sample_read_callback().set(FUNC(xavix_soc_device::sound_data_r));
