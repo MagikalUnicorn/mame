@@ -1888,7 +1888,10 @@ INPUT_PORTS_END
 
 void xavix_tak_comt_state::xavix_tak_comt(machine_config &config)
 {
-	xavix_nv_2mb(config);
+	// The station's IR transmit loop at $3650 produces a 38 kHz carrier
+	// with two master clocks per CPU cycle. The fitted SoC is unconfirmed.
+	xavix2000_nv(config);
+	m_soc->set_external_map(*this, &xavix_tak_comt_state::xavix_2mb_extbus_map);
 
 	// The station recognises TV musical cues through AN0; see Takara patent JP2003019364A.
 	m_soc->set_adc_audio_channel(0);
