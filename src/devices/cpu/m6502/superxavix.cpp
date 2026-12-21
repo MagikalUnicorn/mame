@@ -454,7 +454,16 @@ u8 superxavix_device::memory_access(u32 address, access_kind kind, u8 data)
 		if (kind == access_kind::INSTRUCTION)
 			result = raw_instruction(address);
 		else if (kind == access_kind::WRITE)
-			write_banked_data_raw(address, m_access_data);
+		{
+			// Bank registers overlay reads, but stores also reach the underlying RAM.
+			m_lowbus.write_interruptible(u16(address), m_access_data);
+			if (access_to_be_redone_noclear())
+				return 0;
+			if (address == 0xfe)
+				m_codebank = m_access_data;
+			else if (address == 0xff)
+				m_databank = m_access_data;
+		}
 		else
 			result = read_banked_data_raw(address);
 		if (!access_to_be_redone_noclear())
