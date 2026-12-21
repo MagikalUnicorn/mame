@@ -220,7 +220,12 @@ void xavix_soc_device::device_add_mconfig(machine_config &config)
 	m_dma->set_read_clocks_callback(m_bus, FUNC(xavix_bus_device::dma_read_clocks));
 	m_dma->completion_clocks_callback().set(m_bus, FUNC(xavix_bus_device::dma_completion_clocks));
 	m_dma->source_read_callback().set(FUNC(xavix_soc_device::dma_source_r));
-	m_dma->destination_write_callback().set([this] (offs_t address, u8 data) { m_maincpu->write_banked_data_raw(address, data); });
+	m_dma->destination_write_callback().set([this] (offs_t address, u8 data)
+	{
+		// On original XaviX, DMA writes leave the arithmetic registers unchanged.
+		if (address < 0x7ff0 || address > 0x7ff6)
+			m_maincpu->write_banked_data_raw(address, data);
+	});
 }
 
 void xavix2000_soc_device::device_add_mconfig(machine_config &config)
