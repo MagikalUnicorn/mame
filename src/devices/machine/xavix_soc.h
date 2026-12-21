@@ -164,6 +164,7 @@ private:
 	device_t *m_external_map_device;
 	address_map_constructor m_external_map;
 
+	bool m_reading_sound;
 	u8 m_external_data;
 	u8 m_cpu_data;
 	u8 m_rom_access_ctrl;

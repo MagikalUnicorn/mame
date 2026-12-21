@@ -53,7 +53,7 @@ public:
 	void before_cpu_access(u8 clocks);
 	u32 dma_read_clocks(offs_t source, bool start);
 	u8 dma_completion_clocks(offs_t source);
-	u8 undriven_r(u8 last_data);
+	u8 undriven_r(u8 last_data, u8 access_clocks);
 	u8 sample_external_r(u8 last_data);
 	void sprite_access();
 	void sound_read(offs_t address, u8 data);

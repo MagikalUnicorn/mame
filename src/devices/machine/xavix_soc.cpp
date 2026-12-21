@@ -72,6 +72,7 @@ xavix_soc_device::xavix_soc_device(const machine_config &mconfig, device_type ty
 	, m_program_ram(nullptr)
 	, m_program_ram_dirty(true)
 	, m_external_map_device(nullptr)
+	, m_reading_sound(false)
 {
 }
 
@@ -611,7 +612,10 @@ void xavix_soc_device::check_program_ram()
 
 u8 xavix_soc_device::external_bus_data()
 {
-	return m_bus->undriven_r(m_external_data);
+	// The unselected cartridge window is in area B. Sound reads
+	// already reserve their own bus time at the sample clock.
+	u8 const clocks = m_reading_sound ? 0 : xavix_bus_timing::from_access_code(m_ram_access_ctrl).access_clocks();
+	return m_bus->undriven_r(m_external_data, clocks);
 }
 
 u8 xavix_soc_device::sample_external_data(u8 clocks, u8 data)
@@ -742,7 +746,9 @@ void xavix_soc_device::refresh_external_bus_ctrl()
 
 u8 xavix_soc_device::sound_data_r(offs_t address)
 {
+	m_reading_sound = true;
 	u8 const data = read_banked_data_bypass(address);
+	m_reading_sound = false;
 	if (xavix_bus_timing::external_access(address))
 		m_bus->sound_read(address, data);
 	return data;

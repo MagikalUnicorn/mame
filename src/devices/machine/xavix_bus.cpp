@@ -799,7 +799,7 @@ u8 xavix_bus_device::sample_external_r(u8 last_data)
 	return m_sample_sound ? m_sample_byte : last_data;
 }
 
-u8 xavix_bus_device::undriven_r(u8 last_data)
+u8 xavix_bus_device::undriven_r(u8 last_data, u8 access_clocks)
 {
 	// An unselected read can see a display fetch between CPU accesses.
 	// Passive reads include the graphics lookup itself. DMA already
@@ -809,7 +809,16 @@ u8 xavix_bus_device::undriven_r(u8 last_data)
 
 	u64 const now = current_clock() + m_cpu_phase_cb();
 	service_external_requests(now);
-	return m_bus_free + m_external_idle > now ? sample_external_r(last_data) : last_data;
+	u8 const data = m_bus_free + m_external_idle > now ? sample_external_r(last_data) : last_data;
+	if (access_clocks)
+	{
+		// An unselected CPU read still occupies the bus. Leave requests
+		// issued during it queued for the next grant.
+		m_bus_free = std::max(m_bus_free, now + access_clocks);
+		m_sample_address = 0;
+		m_sample_sound = false;
+	}
+	return data;
 }
 
 u32 xavix_bus_device::service_external_requests(u64 now, std::optional<u8> dma_access, u8 launch)
