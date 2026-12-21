@@ -935,6 +935,9 @@ auto superxavix_video_device::display_reads() -> display_demand
 
 void xavix_video_device::draw_tile_line(const rectangle &cliprect, const tile_data &tile, int xpos, int ypos, int line, int xoffset)
 {
+	// The backdrop hides priority-zero tiles and sprites on original XaviX.
+	if (!tile.priority && (type() == XAVIX_VIDEO))
+		return;
 	if ((ypos > cliprect.bottom()) || (ypos < cliprect.top()))
 		return;
 
