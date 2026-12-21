@@ -138,9 +138,10 @@ void xavix_video_device::map(address_map &map)
 		map(0x6eec, 0x6eee).lr8(NAME([] () -> u8 { return 0xff; }));
 		map(0x6ef0, 0x6ef2).mirror(0x0004).lr8(NAME([] () -> u8 { return 0xff; }));
 
-		// Original XaviX repeats the colour registers at $6ff4-$6ff6 on reads.
-		// TODO: Check feedback readback after writing $6fec-$6fee.
+		// Feedback reads return zero even after nonzero writes.
 		map(0x6fec, 0x6fee).lr8(NAME([] () -> u8 { return 0; }));
+
+		// Original XaviX repeats the colour registers at $6ff4-$6ff6 on reads.
 		map(0x6ff0, 0x6ff2).mirror(0x0004).lr8(NAME([this] (offs_t offset) -> u8 { return (offset == 1) ? (m_color_effect[1] & 0x1f) : m_color_effect[offset]; }));
 	}
 	else
