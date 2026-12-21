@@ -437,8 +437,8 @@ u32 xavix_video_device::for_each_tile(int layer, int first, int last, Visitor &&
 	u8 const mode = regs[TILEMAP_CTRL] & 0x07;
 	u8 const attribute_source = regs[TILEMAP_CTRL] & (TILEMAP_ATTRIBUTES | TILEMAP_INLINE_HEADER);
 	bool const use_inline_header = attribute_source == TILEMAP_INLINE_HEADER;
-	// On original XaviX, page zero selects the start of internal RAM.
-	bool const read_low = regs[TILEMAP_PLANE_LOW] || (type() == XAVIX_VIDEO);
+	// Page zero selects internal RAM on XaviX and SuperXaviX. Its use on XaviX2000 is unverified.
+	bool const read_low = regs[TILEMAP_PLANE_LOW] || (type() != XAVIX2000_VIDEO);
 
 	tile_data const defaults{
 		.address = 0,
