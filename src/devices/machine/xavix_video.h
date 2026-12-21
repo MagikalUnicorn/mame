@@ -362,6 +362,7 @@ private:
 	u16 apply_color_effect(u16 data, u8 noise) const;
 	void sprite_dma_ctrl_w(u8 data);
 	TIMER_CALLBACK_MEMBER(sprite_dma_tick);
+	void latch_tilemap_bank(u32 layer, int x, int y);
 	template <u32 Layer> void tilemap_regs_w(offs_t offset, u8 data, u8 mem_mask);
 	void segment_regs_w(offs_t offset, u8 data);
 	void sprite_address_mode_w(u8 data);

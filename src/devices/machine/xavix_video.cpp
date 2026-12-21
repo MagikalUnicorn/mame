@@ -866,6 +866,11 @@ void xavix_video_device::tilemap_regs_w(offs_t offset, u8 data, u8 mem_mask)
 	if (changed)
 	{
 		screen().update_partial(screen().vpos());
+		if ((offset == TILEMAP_CTRL) && (type() == XAVIX_VIDEO))
+		{
+			auto const [xoffset, yoffset] = counter_offset();
+			latch_tilemap_bank(Layer, screen().hpos() + xoffset, screen().vpos() + yoffset);
+		}
 		regs[offset] = data;
 		if ((offset == TILEMAP_CTRL) && (changed & TILEMAP_ENABLE))
 			m_tilemap_enable_cb();

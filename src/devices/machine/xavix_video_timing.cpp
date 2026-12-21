@@ -512,26 +512,42 @@ TIMER_CALLBACK_MEMBER(xavix_video_device::fixed_picture_nmi)
 	raise_vblank_nmi();
 }
 
+void xavix_video_device::latch_tilemap_bank(u32 layer, int x, int y)
+{
+	u8 const *const regs = layer ? m_tilemap2_regs : m_tilemap1_regs;
+	if ((regs[TILEMAP_CTRL] != (TILEMAP_ENABLE | 4)) || (y < PICTURE_FIRST_ROW) || (y >= PICTURE_END_ROW))
+		return;
+
+	// Modes 5-7 retain the high byte fetched in mode 4. Fetches run half
+	// a line ahead, repeating X0 at the row boundary. On the final line
+	// there is no following row to prefetch.
+	constexpr int half = TILEMAP_WRAP_WIDTH / 2;
+	x = std::clamp(x, 0, TILEMAP_WRAP_WIDTH) & ~7;
+	if (x < half)
+		x += half - 8;
+	else if ((x == half) || (y == PICTURE_END_ROW - 1))
+		x = 0;
+	else
+	{
+		x -= half + 8;
+		++y;
+	}
+
+	int const width = 8 << BIT(regs[TILEMAP_FORMAT], 4);
+	int const height = 8 << BIT(regs[TILEMAP_FORMAT], 5);
+	x = (x - regs[TILEMAP_SCROLL_X]) & (TILEMAP_WRAP_WIDTH - 1);
+	y = (y + regs[TILEMAP_SCROLL_Y]) & (TILEMAP_WRAP_HEIGHT - 1);
+	int const index = (y / height) * (TILEMAP_WRAP_WIDTH / width) + (x / width);
+	auto const dis = machine().disable_side_effects();
+	m_tilemap_bank[layer] = m_video_read_cb(((regs[TILEMAP_PLANE_HIGH] << 8) + index) & 0x7fff);
+}
+
 void xavix_video_device::raise_vblank_nmi()
 {
 	if (type() == XAVIX_VIDEO)
 	{
-		// At frame end each direct-address map retains the high byte at
-		// picture X0 on the last tile row, even when rendering is skipped.
 		for (u32 layer = 0; layer < m_tilemap_bank.size(); ++layer)
-		{
-			u8 const *const regs = layer ? m_tilemap2_regs : m_tilemap1_regs;
-			if (regs[TILEMAP_CTRL] != (TILEMAP_ENABLE | 4))
-				continue;
-
-			int const width = 8 << BIT(regs[TILEMAP_FORMAT], 4);
-			int const height = 8 << BIT(regs[TILEMAP_FORMAT], 5);
-			int const x = -regs[TILEMAP_SCROLL_X] & (TILEMAP_WRAP_WIDTH - 1);
-			int const y = (PICTURE_END_ROW - 1 + regs[TILEMAP_SCROLL_Y]) & (TILEMAP_WRAP_HEIGHT - 1);
-			int const index = (y / height) * (TILEMAP_WRAP_WIDTH / width) + (x / width);
-			auto const dis = machine().disable_side_effects();
-			m_tilemap_bank[layer] = m_video_read_cb(((regs[TILEMAP_PLANE_HIGH] << 8) + index) & 0x7fff);
-		}
+			latch_tilemap_bank(layer, TILEMAP_WRAP_WIDTH, PICTURE_END_ROW - 1);
 	}
 
 	if (m_video_ctrl & VIDEO_VBLANK_NMI_ENABLE)
