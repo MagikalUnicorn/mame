@@ -437,6 +437,7 @@ u32 xavix_video_device::for_each_tile(int layer, int first, int last, Visitor &&
 	u8 const mode = regs[TILEMAP_CTRL] & 0x07;
 	u8 const attribute_source = regs[TILEMAP_CTRL] & (TILEMAP_ATTRIBUTES | TILEMAP_INLINE_HEADER);
 	bool const use_inline_header = attribute_source == TILEMAP_INLINE_HEADER;
+	bool const retained_bank = (type() == XAVIX_VIDEO) && !attribute_source && (mode >= 5);
 	// Page zero selects internal RAM on XaviX and SuperXaviX. Its use on XaviX2000 is unverified.
 	bool const read_low = regs[TILEMAP_PLANE_LOW] || (type() != XAVIX2000_VIDEO);
 
@@ -488,8 +489,11 @@ u32 xavix_video_device::for_each_tile(int layer, int first, int last, Visitor &&
 			if (mode != 0x00)
 				tile |= u32(read_plane(regs[TILEMAP_PLANE_MIDDLE])) << 8;
 
-			// Non-header 24-bit modes use the third plane for the address high byte.
-			if (!use_inline_header && ((mode == 0x04) || (mode == 0x07)))
+			// On original XaviX, modes 5-7 with register attributes use the
+			// last bank from mode 4 without fetching a third plane.
+			if (retained_bank)
+				tile |= u32(m_tilemap_bank[layer]) << 16;
+			else if (!use_inline_header && ((mode == 0x04) || (mode == 0x07)))
 				tile |= u32(read_plane(regs[TILEMAP_PLANE_HIGH])) << 16;
 
 			// Tile entry zero is empty in every observed mode, and inline mode has no
@@ -502,7 +506,7 @@ u32 xavix_video_device::for_each_tile(int layer, int first, int last, Visitor &&
 			// The header then supplies the depth of the pixel data.
 			if (!use_inline_header || ((mode == 0x01) && (type() == XAVIX_VIDEO)))
 			{
-				data.address = graphics_address(graphics_source::TILEMAP, mode, tile, data.height * data.width * data.bpp / 8);
+				data.address = retained_bank ? tile : graphics_address(graphics_source::TILEMAP, mode, tile, data.height * data.width * data.bpp / 8);
 
 				// Attribute modes take palette and priority from the third tile plane.
 				if (attribute_source == TILEMAP_ATTRIBUTES)

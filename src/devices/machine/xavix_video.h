@@ -401,6 +401,7 @@ private:
 	void draw_tile_line(const rectangle &cliprect, const tile_data &tile, int xpos, int ypos, int line, int xoffset, bool second_map = false);
 
 	required_memory_region m_gfx_region;
+	std::array<u8, 2> m_tilemap_bank;
 	u8 m_bus_data;
 	attotime m_bus_expiry;
 	rectangle m_raster_visible;

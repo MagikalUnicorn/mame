@@ -514,6 +514,26 @@ TIMER_CALLBACK_MEMBER(xavix_video_device::fixed_picture_nmi)
 
 void xavix_video_device::raise_vblank_nmi()
 {
+	if (type() == XAVIX_VIDEO)
+	{
+		// At frame end each direct-address map retains the high byte at
+		// picture X0 on the last tile row, even when rendering is skipped.
+		for (u32 layer = 0; layer < m_tilemap_bank.size(); ++layer)
+		{
+			u8 const *const regs = layer ? m_tilemap2_regs : m_tilemap1_regs;
+			if (regs[TILEMAP_CTRL] != (TILEMAP_ENABLE | 4))
+				continue;
+
+			int const width = 8 << BIT(regs[TILEMAP_FORMAT], 4);
+			int const height = 8 << BIT(regs[TILEMAP_FORMAT], 5);
+			int const x = -regs[TILEMAP_SCROLL_X] & (TILEMAP_WRAP_WIDTH - 1);
+			int const y = (PICTURE_END_ROW - 1 + regs[TILEMAP_SCROLL_Y]) & (TILEMAP_WRAP_HEIGHT - 1);
+			int const index = (y / height) * (TILEMAP_WRAP_WIDTH / width) + (x / width);
+			auto const dis = machine().disable_side_effects();
+			m_tilemap_bank[layer] = m_video_read_cb(((regs[TILEMAP_PLANE_HIGH] << 8) + index) & 0x7fff);
+		}
+	}
+
 	if (m_video_ctrl & VIDEO_VBLANK_NMI_ENABLE)
 	{
 		m_nmi_cb(1);

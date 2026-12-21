@@ -270,6 +270,7 @@ void xavix_video_device::device_start()
 	save_item(NAME(m_sprite_dma_ctrl));
 	if (type() == XAVIX_VIDEO)
 	{
+		save_item(NAME(m_tilemap_bank));
 		save_item(NAME(m_bus_data));
 		save_item(NAME(m_bus_expiry));
 		save_item(NAME(m_sprite_dma_shared));
@@ -328,6 +329,7 @@ void superxavix_video_device::device_start()
 
 void xavix_video_device::device_reset()
 {
+	m_tilemap_bank.fill(0);
 	m_bus_data = 0xff;
 	m_bus_expiry = attotime::zero;
 	m_sprite_read_latch = 0;
