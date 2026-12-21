@@ -5101,6 +5101,7 @@ ROM_START( ekara )
 	// No internal ROM checksum test is currently known.
 	ROM_REGION( 0x800000, "bios", ROMREGION_ERASE00 )
 	ROM_LOAD( "ekara.bin", 0x600000, 0x100000, CRC(9b27c4a2) SHA1(d75dda7434933135d2f7e353840a9384e9a0d586) )
+	ROM_RELOAD(0x700000, 0x100000)
 	ROM_RELOAD(0x000000, 0x100000)
 ROM_END
 
@@ -5108,6 +5109,7 @@ ROM_START( ekaraa )
 	// No internal ROM checksum test is currently known.
 	ROM_REGION( 0x800000, "bios", ROMREGION_ERASE00 )
 	ROM_LOAD( "ekara2.bin", 0x600000, 0x100000, CRC(3c92d48d) SHA1(450fbe53826cdb87ec797f84b9757987afcc1ec5) )
+	ROM_RELOAD(0x700000, 0x100000)
 	ROM_RELOAD(0x000000, 0x100000)
 ROM_END
 
@@ -5115,6 +5117,7 @@ ROM_START( ekaraj )
 	// No internal ROM checksum test is currently known.
 	ROM_REGION( 0x800000, "bios", ROMREGION_ERASE00 )
 	ROM_LOAD( "ekarajapan.bin", 0x600000, 0x100000, CRC(e459e43b) SHA1(58b7f36a81571a2df5e812c118fdf68812a05abc) )
+	ROM_RELOAD(0x700000, 0x100000)
 	ROM_RELOAD(0x000000, 0x100000)
 ROM_END
 
@@ -5143,6 +5146,7 @@ ROM_START( isinger )
 	// No internal ROM checksum test is currently known.
 	ROM_REGION( 0x800000, "bios", ROMREGION_ERASE00 )
 	ROM_LOAD( "kr_isinger.bin", 0x600000, 0x100000, CRC(6ad588fe) SHA1(879da069ca8c126232a1b2dfcce25c8615540e48) )
+	ROM_RELOAD(0x700000, 0x100000)
 	ROM_RELOAD(0x000000, 0x100000)
 ROM_END
 
@@ -5150,6 +5154,7 @@ ROM_START( epitch )
 	// No internal ROM checksum test is currently known.
 	ROM_REGION( 0x800000, "bios", ROMREGION_ERASE00 )
 	ROM_LOAD( "ekarajapan.bin", 0x600000, 0x100000, CRC(e459e43b) SHA1(58b7f36a81571a2df5e812c118fdf68812a05abc) )
+	ROM_RELOAD(0x700000, 0x100000)
 	ROM_RELOAD(0x000000, 0x100000)
 ROM_END
 
