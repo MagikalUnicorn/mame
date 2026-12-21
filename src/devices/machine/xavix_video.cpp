@@ -128,7 +128,7 @@ void xavix_video_device::map(address_map &map)
 	map(0x6fd0, 0x6fd7).ram().w(FUNC(xavix_video_device::tilemap_regs_w<1>)).share(m_tilemap2_regs);
 
 	// Sprite control
-	map(0x6fd8, 0x6fd8).lr8(NAME([this] () -> u8 { return m_sprite_address_mode; })).w(FUNC(xavix_video_device::sprite_address_mode_w));
+	map(0x6fd8, 0x6fd8).mirror(type() == SUPERXAVIX_VIDEO ? 0x07 : 0x00).lr8(NAME([this] () -> u8 { return m_sprite_address_mode; })).w(FUNC(xavix_video_device::sprite_address_mode_w));
 
 	// Sprite DMA
 	map(0x6fe0, 0x6fe0).lr8(NAME([this] () -> u8 { return m_sprite_dma_ctrl; })).w(FUNC(xavix_video_device::sprite_dma_ctrl_w));
@@ -875,8 +875,8 @@ void xavix_video_device::sprite_address_mode_w(u8 data)
 {
 	LOGMASKED(LOG_SPRITES, "%s: sprite_address_mode_w %02x\n", machine().describe_context(), data);
 	/*
-	    Bits 2-0 select the sprite address mode. Original XaviX also reads back bit 3
-	    and treats modes 5-7 as mode 4.
+	    Bits 2-0 select the sprite address mode. XaviX and SuperXaviX also read
+	    back bit 3. Original XaviX treats modes 5-7 as mode 4.
 
 	    ---- -000 (00) 8-bit tile number
 	    ---- -001 (01) 16-bit tile number
@@ -888,7 +888,7 @@ void xavix_video_device::sprite_address_mode_w(u8 data)
 	    ---- -111 (07) 24-bit 8-byte-aligned address
 	*/
 	// epo_bowl and tak_hamr write 0x84, selecting canonical mode 4.
-	data &= (type() == XAVIX_VIDEO) ? 0x0f : 0x07;
+	data &= (type() == XAVIX2000_VIDEO) ? 0x07 : 0x0f;
 	if ((m_sprite_address_mode ^ data) & 0x07)
 		screen().update_partial(screen().vpos());
 	m_sprite_address_mode = data;
