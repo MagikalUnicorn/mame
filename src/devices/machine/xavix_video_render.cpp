@@ -707,7 +707,7 @@ auto xavix_video_device::decode_sprite(int i) const -> sprite_data
 
 	// Every mode uses the low address plane, all but mode 0 use the middle plane,
 	// and the two 24-bit modes also use the high plane.
-	u8 const mode = m_sprite_address_mode;
+	u8 const mode = BIT(m_sprite_address_mode, 0, 3);
 	u32 entry = m_spriteram[SPRITE_ADDRESS_LOW + i];
 	if (mode != 0x00)
 		entry |= u32(m_spriteram[SPRITE_ADDRESS_MIDDLE + i]) << 8;
