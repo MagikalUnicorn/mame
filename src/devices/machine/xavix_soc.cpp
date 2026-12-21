@@ -609,6 +609,11 @@ void xavix_soc_device::check_program_ram()
 	m_program_ram = ram;
 }
 
+u8 xavix_soc_device::external_bus_data()
+{
+	return m_bus->undriven_r(m_external_data);
+}
+
 u8 xavix_soc_device::sample_external_data(u8 clocks, u8 data)
 {
 	// At setting 2 (four master clocks), original XaviX samples the previous
@@ -625,7 +630,7 @@ u8 xavix_soc_device::dma_source_r(offs_t address)
 
 	// Low-bus sources sample the external data bus, even when the CPU
 	// would read internal RAM or the arithmetic registers.
-	return m_bus->dma_sample_r(m_external_data);
+	return m_bus->sample_external_r(m_external_data);
 }
 
 void xavix_soc_device::program_ram_w(offs_t offset, u8 data)

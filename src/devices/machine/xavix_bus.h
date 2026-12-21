@@ -10,6 +10,7 @@
 #include "xavix_video.h"
 
 #include <array>
+#include <optional>
 #include <utility>
 
 class superxavix_plotter_device;
@@ -52,7 +53,8 @@ public:
 	void before_cpu_access(u8 clocks);
 	u32 dma_read_clocks(offs_t source, bool start);
 	u8 dma_completion_clocks(offs_t source);
-	u8 dma_sample_r(u8 last_data);
+	u8 undriven_r(u8 last_data);
+	u8 sample_external_r(u8 last_data);
 	void sprite_access();
 	void sound_read(offs_t address, u8 data);
 	void update_bus_demand();
@@ -138,7 +140,7 @@ private:
 	bool dma_pending() const;
 	u8 arbitrate_dma(u8 cpu_clocks, u8 phase, bool cpu_first);
 	u8 external_wait(u8 access_clocks, u32 idle);
-	u32 dma_grant(u8 access_clocks, u8 launch);
+	u32 service_external_requests(u64 now, std::optional<u8> dma_access = {}, u8 launch = 0);
 	void advance_column();
 	u8 internal_arbiter_select_r(offs_t offset);
 	void internal_arbiter_select_w(offs_t offset, u8 data);

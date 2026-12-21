@@ -789,7 +789,7 @@ void xavix_bus_device::update_bus_demand()
 //  External bus
 //-------------------------------------------------
 
-u8 xavix_bus_device::dma_sample_r(u8 last_data)
+u8 xavix_bus_device::sample_external_r(u8 last_data)
 {
 	if (m_sample_address)
 	{
@@ -799,15 +799,28 @@ u8 xavix_bus_device::dma_sample_r(u8 last_data)
 	return m_sample_sound ? m_sample_byte : last_data;
 }
 
-u32 xavix_bus_device::dma_grant(u8 access_clocks, u8 launch)
+u8 xavix_bus_device::undriven_r(u8 last_data)
 {
-	if (m_line_sound_reads)
-		m_sound->synchronize();
-	u64 const now = current_clock();
+	// An unselected read can see a display fetch between CPU accesses.
+	// Passive reads include the graphics lookup itself. DMA already
+	// advances the queue to its next grant, potentially ahead of the CPU.
+	if (machine().side_effects_disabled() || m_dma->active() || !m_external_idle)
+		return last_data;
+
+	u64 const now = current_clock() + m_cpu_phase_cb();
+	service_external_requests(now);
+	return m_bus_free + m_external_idle > now ? sample_external_r(last_data) : last_data;
+}
+
+u32 xavix_bus_device::service_external_requests(u64 now, std::optional<u8> dma_access, u8 launch)
+{
+	// A CPU sample observes earlier requests without joining the queue.
+	// DMA requests a grant even for a low source (zero external clocks).
 	u64 const issue = now + launch;
 	u64 grant = std::max(issue, m_bus_free);
 	u8 const priority = m_external.gated_priority();
-	m_external.advance();
+	if (dma_access)
+		m_external.advance();
 
 	// Fetch half a line ahead. Column zero is fetched at the end of
 	// this row and again at the start of the next. Sparse maps expose
@@ -819,6 +832,9 @@ u32 xavix_bus_device::dma_grant(u8 access_clocks, u8 launch)
 		u32 index = 0;
 		while (m_column <= 32)
 		{
+			u64 const slot = m_grid_start + (m_column + (m_column < 16)) * COLUMN_CLOCKS;
+			if (!dma_access && slot >= now)
+				break;
 			index = (m_column <= 16) ? (m_column + 16) & 31 : m_column - 17;
 			if (!m_graphics_address && !m_graphics_commands)
 			{
@@ -827,7 +843,6 @@ u32 xavix_bus_device::dma_grant(u8 access_clocks, u8 launch)
 			}
 			if (m_graphics_address || m_graphics_commands)
 			{
-				u64 const slot = m_grid_start + (m_column + (m_column < 16)) * COLUMN_CLOCKS;
 				graphics = std::max(m_graphics_ready, slot + (m_column == 16 ? xavix_device::CLOCK_DIVIDER : 0));
 				address = m_graphics_commands
 						? (m_graphics_fetches.header_end[index] - std::bit_width(m_graphics_commands)) & 0x07ffffff
@@ -841,6 +856,9 @@ u32 xavix_bus_device::dma_grant(u8 access_clocks, u8 launch)
 		// contend with a queued graphics read. DMA joins at its issue time.
 		u64 const sound = m_line_sound_reads && (m_sound_head != m_sound_position) ? m_sound_clock[m_sound_head] : ~u64(0);
 		u64 const next = std::min(graphics, sound);
+		if (!dma_access && std::max(next, m_bus_free) >= now)
+			return 0;
+
 		u16 client = DMA;
 		if (next <= grant)
 		{
@@ -853,6 +871,8 @@ u32 xavix_bus_device::dma_grant(u8 access_clocks, u8 launch)
 		}
 		if (client == DMA)
 		{
+			assert(dma_access);
+			u8 const access_clocks = *dma_access;
 			// Replaying earlier display and sound requests must not replace
 			// a byte driven more recently by the CPU.
 			if (launch && !access_clocks && (m_bus_free + m_external_idle <= now))
@@ -865,7 +885,9 @@ u32 xavix_bus_device::dma_grant(u8 access_clocks, u8 launch)
 			// the first byte of a burst beginning on the following clock.
 			if (!access_clocks && graphics <= sound && graphics == grant + 1)
 				m_sample_address = address;
-			break;
+			if (access_clocks)
+				m_bus_free = grant + access_clocks;
+			return grant - issue;
 		}
 
 		if (client == WAVE)
@@ -892,12 +914,13 @@ u32 xavix_bus_device::dma_grant(u8 access_clocks, u8 launch)
 			else
 			{
 				// Consecutive bytes in a strip have the same request time.
-				// Stop at a timing boundary or when sound can take the bus.
+				// The CPU can sample part way through the strip. Batch
+				// bytes only for a DMA grant and stop for competing sound.
 				u64 const start = std::max(m_bus_free, graphics);
 				offs_t const last = m_graphics_fetches.last[index];
 				u32 const length = m_external_access_clocks_cb(m_graphics_address);
 				u32 count = std::min(last, m_graphics_address | 0x7fffU) - m_graphics_address + 1;
-				if (priority != VIDEO_PRIORITY && sound < start + count * length)
+				if (!dma_access || (priority != VIDEO_PRIORITY && sound < start + count * length))
 					count = 1;
 				m_bus_free = start + count * length;
 				m_graphics_address += count;
@@ -912,10 +935,6 @@ u32 xavix_bus_device::dma_grant(u8 access_clocks, u8 launch)
 		}
 		grant = std::max(issue, m_bus_free);
 	}
-
-	if (access_clocks)
-		m_bus_free = grant + access_clocks;
-	return grant - issue;
 }
 
 void xavix_bus_device::advance_column()
@@ -1010,7 +1029,11 @@ u32 xavix_bus_device::dma_read_clocks(offs_t source, bool start)
 	// A single tile byte fits in the turnaround between DMA reads.
 	// A low source samples the bus without driving an address.
 	if (m_row_bytes > (clocks ? 1 : 0) || m_line_sound_reads)
-		read += dma_grant(access, start ? launch : 0);
+	{
+		if (m_line_sound_reads)
+			m_sound->synchronize();
+		read += service_external_requests(current_clock(), access, start ? launch : 0);
+	}
 	return read;
 }
 
