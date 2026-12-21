@@ -540,13 +540,14 @@ u32 xavix_video_device::for_each_tile(int layer, int first, int last, Visitor &&
 void xavix_video_device::draw_tilemap(const rectangle &cliprect, int layer)
 {
 	int const xoffset = picture_offset().first;
-	for_each_tile(layer, cliprect.top(), cliprect.bottom(), [this, &cliprect, xoffset] (tile_data &tile, int x, int y, int line, bool header)
+	bool const second_map = layer && (type() == XAVIX_VIDEO);
+	for_each_tile(layer, cliprect.top(), cliprect.bottom(), [this, &cliprect, xoffset, second_map] (tile_data &tile, int x, int y, int line, bool header)
 	{
 		if (header)
 			decode_inline_header(tile);
-		draw_tile_line(cliprect, tile, x, y, line, xoffset);
+		draw_tile_line(cliprect, tile, x, y, line, xoffset, second_map);
 		// Tilemap X positions wrap at 256 pixels.
-		draw_tile_line(cliprect, tile, x - TILEMAP_WRAP_WIDTH, y, line, xoffset);
+		draw_tile_line(cliprect, tile, x - TILEMAP_WRAP_WIDTH, y, line, xoffset, second_map);
 	});
 }
 
@@ -940,7 +941,7 @@ auto superxavix_video_device::display_reads() -> display_demand
 	return result;
 }
 
-void xavix_video_device::draw_tile_line(const rectangle &cliprect, const tile_data &tile, int xpos, int ypos, int line, int xoffset)
+void xavix_video_device::draw_tile_line(const rectangle &cliprect, const tile_data &tile, int xpos, int ypos, int line, int xoffset, bool second_map)
 {
 	// The backdrop hides priority-zero tiles and sprites on original XaviX.
 	if (!tile.priority && (type() == XAVIX_VIDEO))
@@ -975,11 +976,24 @@ void xavix_video_device::draw_tile_line(const rectangle &cliprect, const tile_da
 		int const end = std::min(output_x + tile.layout.pixel_width, cliprect.right() + 1);
 		for (int destination = first; destination < end; ++destination)
 		{
-			if (tile.priority >= priority_line[destination])
+			if (tile.priority < priority_line[destination])
+				continue;
+			if (second_map && (tile.priority == priority_line[destination]))
 			{
-				pen_line[destination] = pen;
-				priority_line[destination] = tile.priority;
+				// On original XaviX the earlier tile fetch wins a tie, with
+				// map 1 first for simultaneous fetches. A partial first tile
+				// takes a full slot and the last slot ends at the picture edge.
+				auto const fetch_end = [x = destination + xoffset] (const u8 *regs)
+				{
+					int const mask = (8 << BIT(regs[TILEMAP_FORMAT], 4)) - 1;
+					int const phase = -regs[TILEMAP_SCROLL_X] & mask;
+					return std::min((x + phase) | mask, TILEMAP_WRAP_WIDTH - 1);
+				};
+				if (fetch_end(m_tilemap1_regs) <= fetch_end(m_tilemap2_regs))
+					continue;
 			}
+			pen_line[destination] = pen;
+			priority_line[destination] = tile.priority;
 		}
 	}
 }

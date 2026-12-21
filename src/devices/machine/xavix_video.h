@@ -398,7 +398,7 @@ private:
 	void draw_tilemap(const rectangle &cliprect, int layer);
 	u64 decode_inline_header(tile_data &tile) const;
 	void draw_sprites(const rectangle &cliprect);
-	void draw_tile_line(const rectangle &cliprect, const tile_data &tile, int xpos, int ypos, int line, int xoffset);
+	void draw_tile_line(const rectangle &cliprect, const tile_data &tile, int xpos, int ypos, int line, int xoffset, bool second_map = false);
 
 	required_memory_region m_gfx_region;
 	u8 m_bus_data;
