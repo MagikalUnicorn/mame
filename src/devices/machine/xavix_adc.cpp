@@ -101,7 +101,9 @@ void xavix_adc_device::device_start()
 void xavix_adc_device::device_reset()
 {
 	// Reset retains the conversion stage reached before the clock stops.
-	if (m_generation != xavix_generation::ORIGINAL && m_converter_state)
+	if (m_generation == xavix_generation::ORIGINAL)
+		m_original_completion_timer->adjust(attotime::never);
+	else if (m_converter_state)
 		synchronize(current_clock());
 
 	m_ctrl = 0;
@@ -131,7 +133,8 @@ void xavix_adc_device::start_conversion()
 		// Start resets the divider. Once the input is held, another
 		// Start preserves both the sample and the conversion progress.
 		m_original_phase = 0;
-		if (!m_countdown)
+		// Busy includes the clock between the last converter edge and DONE.
+		if (!m_original_completion_timer->enabled())
 		{
 			m_request_pending = true;
 			m_countdown = ORIGINAL_CONVERSION_EDGES;
