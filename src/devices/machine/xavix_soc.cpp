@@ -618,6 +618,8 @@ u8 xavix_soc_device::dma_source_r(offs_t address)
 	if (clocks)
 		return sample_external_data(clocks, m_external_data_read_cb(address));
 
+	// Low-bus sources sample the external data bus, even when the CPU
+	// would read internal RAM or the arithmetic registers.
 	return m_bus->dma_sample_r(m_external_data);
 }
 
