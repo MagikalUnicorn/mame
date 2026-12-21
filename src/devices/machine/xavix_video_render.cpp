@@ -698,6 +698,16 @@ std::pair<int, int> superxavix_video_device::render_offset() const
 //  Sprites and Tile Rows
 //-------------------------------------------------
 
+u64 xavix_video_device::decode_sprite_header(tile_data &tile) const
+{
+	if ((type() != XAVIX_VIDEO) || !BIT(m_sprite_address_mode, 3))
+		return 0;
+
+	// Inline orientation replaces the sprite's flip bits.
+	tile.layout = decode_pixel_layout(0);
+	return decode_inline_header(tile);
+}
+
 auto xavix_video_device::decode_sprite(int i) const -> sprite_data
 {
 	/* attribute 0 bits
@@ -779,7 +789,9 @@ void xavix_video_device::draw_sprites(const rectangle &cliprect)
 						m_spriteram[SPRITE_ADDRESS_LOW + i], m_spriteram[SPRITE_ADDRESS_MIDDLE + i], m_spriteram[SPRITE_ADDRESS_HIGH + i]);
 			}
 
-			draw_tile_line(cliprect, sprite.tile, sprite.x, line, tile_line, xoffset);
+			tile_data tile = sprite.tile;
+			decode_sprite_header(tile);
+			draw_tile_line(cliprect, tile, sprite.x, line, tile_line, xoffset);
 		}
 	}
 }
@@ -853,12 +865,13 @@ std::array<u32, 2> xavix_video_device::scanline_graphics(int line, Visitor &&vis
 		if ((distance < -8) || (distance >= 8))
 			continue;
 
-		sprite_data const sprite = decode_sprite(i);
+		sprite_data sprite = decode_sprite(i);
 		int const row = y - sprite.y;
 		if ((row < 0) || (row >= sprite.tile.height) || (sprite.x + sprite.tile.width <= 0) || (sprite.x >= TILEMAP_WRAP_WIDTH))
 			continue;
 
-		visit(sprite.tile, sprite.x, row, true, 0);
+		u64 const commands = decode_sprite_header(sprite.tile);
+		visit(sprite.tile, sprite.x, row, true, commands);
 	}
 	return maps;
 }

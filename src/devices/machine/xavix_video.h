@@ -398,6 +398,7 @@ private:
 	template <typename Visitor> u32 for_each_tile(int layer, int first, int last, Visitor &&visit) const;
 	void draw_tilemap(const rectangle &cliprect, int layer);
 	u64 decode_inline_header(tile_data &tile) const;
+	u64 decode_sprite_header(tile_data &tile) const;
 	void draw_sprites(const rectangle &cliprect);
 	void draw_tile_line(const rectangle &cliprect, const tile_data &tile, int xpos, int ypos, int line, int xoffset, bool second_map = false);
 

@@ -356,7 +356,7 @@ void xavix_video_device::device_reset()
 	m_video_noise_feedback[2] = 0x80;
 	m_video_noise_ticks = machine().time().as_ticks(clock());
 
-	m_sprite_address_mode = 0;
+	m_sprite_address_mode = (type() == XAVIX_VIDEO) ? 0x0f : 0;
 	m_transparent_pens.fill(-1);
 
 	std::ranges::fill(m_sprite_dma_src, 0x00);
@@ -882,8 +882,8 @@ void xavix_video_device::sprite_address_mode_w(u8 data)
 {
 	LOGMASKED(LOG_SPRITES, "%s: sprite_address_mode_w %02x\n", machine().describe_context(), data);
 	/*
-	    Bits 2-0 select the sprite address mode. Bit 3 reads back but does
-	    not select a mode. Original XaviX treats modes 5-7 as mode 4.
+	    Bits 2-0 select the sprite address mode. On original XaviX, modes
+	    5-7 use mode 4 addressing and bit 3 enables inline attributes.
 
 	    ---- -000 (00) 8-bit tile number
 	    ---- -001 (01) 16-bit tile number
@@ -896,7 +896,7 @@ void xavix_video_device::sprite_address_mode_w(u8 data)
 	*/
 	// epo_bowl and tak_hamr write 0x84, selecting canonical mode 4.
 	data &= 0x0f;
-	if ((m_sprite_address_mode ^ data) & 0x07)
+	if ((m_sprite_address_mode ^ data) & ((type() == XAVIX_VIDEO) ? 0x0f : 0x07))
 		screen().update_partial(screen().vpos());
 	m_sprite_address_mode = data;
 }
