@@ -716,9 +716,9 @@ auto xavix_video_device::decode_sprite(int i) const -> sprite_data
 
 	u8 const attr0 = m_spriteram[SPRITE_ATTR0 + i];
 	u8 const attr1 = m_spriteram[SPRITE_ATTR1 + i];
-	// Taito Nostalgia logo sprites use 0x84/0x80/0x88/0x8c here. rad_mtrk
-	// uses 0xec/0xfc/0xdc/0x4c/0x5c/0x6c; its last six in-game entries are
-	// 0x00/0x00/0xf0/0xf0/0xf0/0xf0 and may be radar-related.
+	// taitons1 uses all four sizes at priority 8 for the XaviX logo.
+	// In rad_mtrk's Rally Race, 8x8 sprites at priority 15 mark the player
+	// (0xfc) and opponents (0xfd-0xff) on the course map.
 	int const bpp = BIT(attr0, 1, 3) + 1;
 	int const width = BIT(attr1, 2) ? 16 : 8;
 	int const height = BIT(attr1, 3) ? 16 : 8;
