@@ -261,6 +261,10 @@ protected:
 	u8 m_matrix_select;
 	bool m_has_segment_display = false;
 	bool m_segment_data_pending;
+
+private:
+	void ekara_extbus_map(address_map &map) ATTR_COLD;
+	u8 ekara_bus_r(offs_t offset);
 };
 
 // CT675A-F register stub; video processing is not emulated.

@@ -2473,9 +2473,35 @@ static INPUT_PORTS_START( ekara )
 	PORT_INCLUDE(xavix_battery_status)
 INPUT_PORTS_END
 
+void xavix_ekara_state::ekara_extbus_map(address_map &map)
+{
+	map(0x000000, 0xffffff).r(FUNC(xavix_ekara_state::ekara_bus_r));
+	map(0x000000, 0x5fffff).mirror(0x800000).w(FUNC(xavix_ekara_state::cart_w));
+}
+
+u8 xavix_ekara_state::ekara_bus_r(offs_t offset)
+{
+	if (!m_cartslot->has_cart())
+		return xavix_state::external_code_r(offset);
+
+	// Area A selects the cartridge ROM. The upper half of area B selects
+	// the BIOS. The lower half retains the last external byte unless the
+	// cartridge drives the bus for an EEPROM read.
+	u8 const select = m_soc->external_select_bit();
+	if (!BIT(offset, select))
+		return m_cartslot->read_cart(BIT(offset, 0, select));
+	if (BIT(offset, select - 1))
+		return m_rom[0x600000 | (offset & 0x1fffff)];
+	return m_cartslot->read_aux(offset & 0x7fffff, m_soc->external_bus_data());
+}
+
 void xavix_ekara_state::xavix_ekara(machine_config &config)
 {
 	xavix_cart(config);
+	m_soc->set_data_address_mask(0xffffff);
+	m_soc->set_external_map(*this, &xavix_ekara_state::ekara_extbus_map);
+	m_soc->set_external_code_read_callback(*this, FUNC(xavix_ekara_state::ekara_bus_r));
+	m_soc->set_external_data_read_callback(*this, FUNC(xavix_ekara_state::ekara_bus_r));
 	SOFTWARE_LIST(config, "cart_list").set_original("ekara_cart").set_filter("EKARA");
 	configure_microphone(config);
 	m_has_segment_display = true;

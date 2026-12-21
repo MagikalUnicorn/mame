@@ -17,6 +17,7 @@ public:
 	virtual ~device_xavix_cart_interface();
 
 	virtual uint8_t read_cart(offs_t offset) { return 0xff; }
+	virtual uint8_t read_aux(offs_t offset, uint8_t data) { return data; }
 	virtual void write_cart(offs_t offset, uint8_t data) { }
 
 	virtual void write_sda(int state) { }
@@ -59,6 +60,7 @@ public:
 	virtual std::string get_default_card_software(get_default_card_software_hook &hook) const override;
 
 	uint8_t read_cart(offs_t offset);
+	uint8_t read_aux(offs_t offset, uint8_t data);
 	void write_cart(offs_t offset, uint8_t data);
 
 	void write_sda(int state);

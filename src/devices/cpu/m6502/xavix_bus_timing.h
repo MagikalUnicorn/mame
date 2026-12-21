@@ -16,9 +16,9 @@ public:
 
 	// XaviX and XaviX2000 select area A or B by A22 or A23
 	// (US6070205A, figs. 10 and 11). SuperXaviX splits area B in two.
-	static constexpr u8 mapped_region(u32 address, u8 map_control)
+	static constexpr u8 region_select_bit(u8 map_control)
 	{
-		return BIT(address, BIT(map_control, 0) ? 22 : 23);
+		return BIT(map_control, 0) ? 22 : 23;
 	}
 
 	static constexpr u8 fixed_region(u32 address)

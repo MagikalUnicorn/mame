@@ -667,13 +667,18 @@ u32 xavix_soc_device::screen_update(screen_device &screen, bitmap_rgb32 &bitmap,
 //  Memory Access Control
 //-------------------------------------------------
 
+u8 xavix_soc_device::external_select_bit() const
+{
+	return xavix_bus_timing::region_select_bit(m_external_map_ctrl);
+}
+
 u8 xavix_soc_device::external_access_clocks(offs_t address)
 {
 	if (!xavix_bus_timing::external_access(address))
 		return 0;
 
 	// TODO: Investigate loss of video after a read at setting 1 on original XaviX.
-	u8 const region = xavix_bus_timing::mapped_region(address, m_external_map_ctrl);
+	u8 const region = BIT(address, external_select_bit());
 	return xavix_bus_timing::from_access_code(region ? m_ram_access_ctrl : m_rom_access_ctrl).access_clocks();
 }
 

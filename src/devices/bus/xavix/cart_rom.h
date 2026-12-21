@@ -31,6 +31,7 @@ public:
 	// device_xavix_cart_interface implementation
 	virtual uint8_t read_cart(offs_t offset) override;
 	virtual void write_cart(offs_t offset, uint8_t data) override;
+	virtual uint8_t read_aux(offs_t offset, uint8_t data) override;
 	virtual void write_bus_control(offs_t offset, uint8_t data) override;
 
 protected:
@@ -42,7 +43,6 @@ protected:
 	required_device<i2cmem_device> m_i2cmem;
 
 private:
-	uint8_t read_i2c(offs_t offset);
 	void write_i2c(offs_t offset, uint8_t data);
 
 	uint8_t m_buscontrol[3];
