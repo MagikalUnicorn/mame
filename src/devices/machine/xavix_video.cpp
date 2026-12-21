@@ -435,9 +435,14 @@ void xavix_video_device::decode_graphics(memory_region *extra_region)
 template <xavix_video_device::palette_plane Plane>
 u8 xavix_video_device::graphics_palram_r(offs_t offset)
 {
-	u8 const data = (Plane == palette_plane::SH ? m_graphics_palram_sh : m_graphics_palram_l)[offset];
+	u8 data = (Plane == palette_plane::SH ? m_graphics_palram_sh : m_graphics_palram_l)[offset];
 	if (machine().side_effects_disabled())
 		return data;
+
+	// On original XaviX only five bits of the lightness plane feed the
+	// read latch. A write still leaves all eight bits in the latch.
+	if ((Plane == palette_plane::L) && (type() == XAVIX_VIDEO))
+		data &= 0x1f;
 
 	// Both byte planes return the preceding CPU access's data.
 	return std::exchange(m_graphics_palette_read_latch, data);
