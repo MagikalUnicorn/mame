@@ -132,7 +132,7 @@ void xavix_bus_device::device_start()
 		save_item(NAME(m_sample_address));
 		save_item(NAME(m_sample_sound));
 		save_item(NAME(m_sample_byte));
-		save_item(NAME(m_tilemap_reads));
+		save_item(NAME(m_tilemap_wait));
 		save_item(NAME(m_isolated_wait));
 		save_item(NAME(m_sustained_wait));
 		save_item(NAME(m_internal_phase));
@@ -214,7 +214,7 @@ void xavix_bus_device::device_reset()
 		m_sample_address = 0;
 		m_sample_sound = false;
 		m_sample_byte = 0;
-		m_tilemap_reads = 0;
+		m_tilemap_wait = 0;
 		m_isolated_wait.fill(0);
 		m_sustained_wait.fill(0);
 		m_internal_phase = 0;
@@ -726,7 +726,25 @@ void xavix_bus_device::update_bus_demand()
 	// Layer enables can change part way through a line. Count requests even
 	// when the host skips drawing the field.
 	auto const fetches = m_video->scanline_fetches();
-	m_tilemap_reads = fetches.map_reads;
+	// Original XaviX RAM loops give these extra master clocks per 910
+	// internal accesses for zero to six planes at each tile spacing.
+	// Interpolate for rows with only some attribute bytes fetched.
+	static constexpr std::array<u8, 7> TILE8_WAIT_CLOCKS = { 0, 33, 36, 39, 49, 89, 96 };
+	static constexpr std::array<u8, 7> TILE16_WAIT_CLOCKS = { 0, 13, 17, 30, 37, 45, 49 };
+	auto const cost = [] (auto const &table, u32 reads, u32 columns) -> u32
+	{
+		u32 const planes = reads / columns;
+		if (planes >= table.size() - 1)
+			return table.back();
+		return table[planes] + ((table[planes + 1] - table[planes]) * (reads % columns) + columns / 2) / columns;
+	};
+
+	// With mixed widths the sixteen-pixel map joins every second fetch.
+	u32 const narrow = fetches.map_reads_8;
+	u32 const wide = fetches.map_reads_16;
+	m_tilemap_wait = narrow
+		? (cost(TILE8_WAIT_CLOCKS, narrow, 32) + cost(TILE8_WAIT_CLOCKS, narrow + wide * 2, 32) + 1) / 2
+		: cost(TILE16_WAIT_CLOCKS, wide, 16);
 	m_graphics_fetches = m_column > 16 ? m_video->scanline_fetches(1).graphics : fetches.graphics;
 	m_graphics_address = 0;
 	m_graphics_commands = 0;
@@ -1126,9 +1144,9 @@ u8 xavix_bus_device::cpu_access(u8 access_clocks, bool forced_wait)
 		if (forced_wait)
 			wait = std::max<u8>(1, wait);
 
-		// RAM loops lose about one master clock per tilemap fetch slot.
-		// Assume this fits within any wait already imposed by sprite DMA or $7810.
-		m_internal_phase += xavix_device::CLOCK_DIVIDER * m_tilemap_reads;
+		// Spread the display waits over RAM accesses. A wait imposed
+		// by sprite DMA or $7810 can cover the same clock.
+		m_internal_phase += xavix_device::CLOCK_DIVIDER * m_tilemap_wait;
 		if (m_internal_phase >= m_line_clocks)
 		{
 			m_internal_phase -= m_line_clocks;

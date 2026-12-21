@@ -36,7 +36,8 @@ public:
 	struct fetch_demand
 	{
 		fetch_addresses graphics;
-		u32 map_reads;
+		u32 map_reads_8;
+		u32 map_reads_16;
 		u32 header_bytes;
 		u32 tile_bytes;
 		u32 tile_rows;

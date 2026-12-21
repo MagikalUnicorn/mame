@@ -883,9 +883,16 @@ auto xavix_video_device::scanline_fetches(int ahead) const -> fetch_demand
 			++result.tile_rows;
 		}
 	});
-	// Two equally sized maps slow CPU RAM accesses as much as one.
-	// Assume their fetch slots overlap when the sizes differ.
-	result.map_reads = std::max(maps[0], maps[1]);
+	// Separate map reads by horizontal tile spacing. The two layers
+	// fetch together on columns where they both need a new tile.
+	for (int layer = 0; layer < 2; ++layer)
+	{
+		u8 const *const regs = layer ? m_tilemap2_regs : m_tilemap1_regs;
+		if (BIT(regs[TILEMAP_FORMAT], 4))
+			result.map_reads_16 += maps[layer];
+		else
+			result.map_reads_8 += maps[layer];
+	}
 	return result;
 }
 

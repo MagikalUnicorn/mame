@@ -202,7 +202,7 @@ private:
 	offs_t m_sample_address;
 	bool m_sample_sound;
 	u8 m_sample_byte;
-	u32 m_tilemap_reads;
+	u32 m_tilemap_wait;
 	std::array<u32, 6> m_isolated_wait;
 	std::array<u32, 6> m_sustained_wait;
 	u32 m_internal_phase;
