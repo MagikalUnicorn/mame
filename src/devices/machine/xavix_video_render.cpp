@@ -14,7 +14,6 @@
       per-line counter changes.
     - Verify output delay, sampling phase and NTSC/PAL bitmap origins on
       hardware.
-    - Verify tile plane selection at page zero on XaviX2000 and SuperXaviX.
     - Recheck the remaining arena-boundary discrepancies in Monster
       Truck, Snowboard and Taito Nostalgia.
 
