@@ -723,7 +723,9 @@ void xavix_sound_device::advance_to(u64 now)
 
 void xavix_sound_device::advance_tempo(u32 voice_index)
 {
-	// TODO: Determine how divider settings 0-2 affect access to the tempo counter.
+	// On original XaviX, dividers 0-2 can change all four counters of an
+	// enabled timer even at rate zero without any CPU reads.
+	// TODO: Model these updates independently of the normal tempo step.
 	voice_state &voice = m_voice[voice_index];
 	u32 const timer = voice_index & (TEMPO_TIMER_COUNT - 1);
 	if (BIT(m_irq_status, timer))
