@@ -19,9 +19,11 @@ brk_xav_imp
 	dec_SP();
 	write_stack(m_SP, m_P);
 	dec_SP();
+	// BRK sets B and D after stacking the old status. IRQ and NMI set I instead.
 	if (m_irq_taken)
-		m_P &= ~F_B;
-	m_P |= F_I;
+		m_P = (m_P & ~F_B) | F_I;
+	else
+		m_P |= F_B | F_D;
 	if (m_interrupt_is_nmi)
 		standard_irq_callback(NMI_LINE, m_PC);
 	else if (m_irq_taken)
