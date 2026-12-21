@@ -875,7 +875,8 @@ void xavix_video_device::sprite_address_mode_w(u8 data)
 {
 	LOGMASKED(LOG_SPRITES, "%s: sprite_address_mode_w %02x\n", machine().describe_context(), data);
 	/*
-	    Bits 2-0 select the sprite address mode. Original XaviX also reads back bit 3.
+	    Bits 2-0 select the sprite address mode. Original XaviX also reads back bit 3
+	    and treats modes 5-7 as mode 4.
 
 	    ---- -000 (00) 8-bit tile number
 	    ---- -001 (01) 16-bit tile number
