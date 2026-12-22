@@ -19,7 +19,9 @@
 #include <string>
 #include <utility>
 
+class superxavix_bus_device;
 class xavix_bus_device;
+class xavix_bus_device_base;
 class xavix_device;
 class xavix_dma_device;
 class xavix_intc_device;
@@ -99,7 +101,7 @@ protected:
 	void configure_common(machine_config &config, xavix_generation generation) ATTR_COLD;
 	virtual void configure_io(machine_config &config) ATTR_COLD;
 
-	required_device<xavix_bus_device> m_bus;
+	required_device<xavix_bus_device_base> m_bus;
 	required_device<xavix_device> m_maincpu;
 	required_device<xavix_intc_device> m_intc;
 	required_device<xavix_io_device> m_io;
@@ -111,6 +113,7 @@ protected:
 	required_device<xavix_dma_device> m_dma;
 	required_device<xavix_video_device> m_video;
 	required_shared_ptr<u8> m_mainram;
+	memory_access<15, 0, 0, ENDIANNESS_LITTLE>::specific m_lowbus;
 
 private:
 	static constexpr u32 BACKUP_RAM_SIZE = 0x1000;
@@ -120,6 +123,7 @@ private:
 	u8 legacy_code_r(offs_t address);
 	void program_ram_w(offs_t offset, u8 data);
 	void check_program_ram();
+	xavix_bus_device &original_bus() const;
 	u8 sample_external_data(u8 clocks, u8 data);
 	u8 dma_source_r(offs_t address);
 	u8 read_low_bus_bypass(u32 address);
@@ -155,7 +159,6 @@ private:
 	devcb_write8 m_external_bus_ctrl_cb;
 	device_delegate<u8 (offs_t)> m_external_code_read_cb;
 	device_delegate<u8 (offs_t)> m_external_data_read_cb;
-	memory_access<15, 0, 0, ENDIANNESS_LITTLE>::specific m_lowbus;
 	memory_access<24, 0, 0, ENDIANNESS_LITTLE>::specific m_program;
 	util::notifier_subscription m_lowbus_change;
 	u8 const *m_program_ram;
@@ -230,6 +233,7 @@ private:
 		peripheral source;
 	};
 
+	superxavix_bus_device &super_bus() const;
 	u64 peripheral_clock(device_t const &source) const;
 	u64 shared_clock() const;
 	pending_update next_update() const;
