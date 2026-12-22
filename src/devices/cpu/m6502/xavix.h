@@ -37,7 +37,7 @@ public:
 	template <typename... T> void set_interrupt_vector_callback(T &&... args) { m_interrupt_vector_callback.set(std::forward<T>(args)...); }
 	template <typename... T> void set_bus_read_callback(T &&... args) { m_bus_read_cb.set(std::forward<T>(args)...); }
 	template <typename... T> void set_bus_write_callback(T &&... args) { m_bus_write_cb.set(std::forward<T>(args)...); }
-	u8 bus_phase() const { return m_external_clock_remainder; }
+	u8 bus_phase() const { return m_bus_phase; }
 	auto write_wait_callback() { return m_write_wait_cb.bind(); }
 	void set_data_address_mask(u32 mask) { m_data_address_mask = mask; }
 
@@ -260,11 +260,12 @@ private:
 	u8 m_codebank_stack_pointer;
 
 	u8 const m_clock_divider;
-	// Bus callbacks return extra master clocks. Reads can replace the sampled byte.
+	// Bus callbacks return extra master clocks, including any wait sampled
+	// before a write. Reads can replace the sampled byte.
 	device_delegate<u8 (u32 address, u8 &data)> m_bus_read_cb;
 	device_delegate<u8 (u32 address, u8 data, bool wait)> m_bus_write_cb;
 	devcb_read_line m_write_wait_cb;
-	u8 m_external_clock_remainder;
+	u8 m_bus_phase;
 };
 
 DECLARE_DEVICE_TYPE(XAVIX, xavix_device)

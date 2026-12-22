@@ -25,6 +25,10 @@ struct superxavix_device::drc_impl
 
 	static constexpr u32 MAX_BYTES = 20;
 
+	// A prefetched branch reads its displacement and the next opcode.
+	// Each RAM access takes two clocks. A taken branch also has three idle clocks.
+	static constexpr u8 BRANCH_ACCESSES = 2;
+	static constexpr u8 TAKEN_BRANCH_CLOCKS = 2 * BRANCH_ACCESSES + 3;
 	static constexpr u8 BRANCH_FLAGS[] = { F_N, F_V, F_C, F_Z };
 
 	struct trace
@@ -38,7 +42,6 @@ struct superxavix_device::drc_impl
 		u8 cycles = 0;
 		u8 accesses = 0;
 		u8 hits = 0;
-		bool operand = false;
 		u8 const *source = nullptr;
 		u32 result = 0;
 		u8 tail[MAX_BYTES - 4]{};
@@ -126,10 +129,10 @@ struct superxavix_device::drc_impl
 		if (load)
 			t.read_pages |= page(arg);
 		t.last_pc = pc + t.length - 2;
-		t.cycles = load ? 13 : immediate ? 11 : 9;
-		t.accesses = load ? 5 : immediate ? 4 : 3;
-		t.operand = !counted;
-		if (t.operand)
+		// Only a zero-page load needs a read in addition to the code bytes.
+		t.accesses = t.length + u8(load);
+		t.cycles = 2 * (t.accesses - BRANCH_ACCESSES) + TAKEN_BRANCH_CLOCKS;
+		if (!counted)
 			t.source = load ? m_ram + arg : m_ram + pc + 1;
 		switch (opcode)
 		{
@@ -681,17 +684,16 @@ bool superxavix_device::execute_block()
 
 	if ((m_IR & 0x1f) == 0x10)
 	{
-		// A prefetched conditional branch needs two RAM grants. It can
-		// complete directly when its idle cycles fit before the next event.
+		// A branch can complete directly when its idle cycles fit before the next event.
 		bool const set = bool(m_P & drc_impl::BRANCH_FLAGS[m_IR >> 6]);
 		bool const taken = set == BIT(m_IR, 5);
-		u32 const clocks = taken ? 7 : 6;
+		u32 const clocks = drc_impl::TAKEN_BRANCH_CLOCKS - (taken ? 0 : 1);
 		if (deadline < now + clocks || !drc.readable(m_NPC) || !drc.readable(m_NPC + 1) || drc.m_ram[m_NPC] != m_IR)
 			return false;
 
 		u8 const displacement = drc.m_ram[m_NPC + 1];
 		u16 const next = m_NPC + 2 + (taken ? s8(displacement) : 0);
-		if (next < 0x100 || next >= 0x4000 || !drc.readable(next) || !m_internal_block_grant_cb(2, clocks))
+		if (next < 0x100 || next >= 0x4000 || !drc.readable(next) || !m_internal_block_grant_cb(drc_impl::BRANCH_ACCESSES, clocks))
 			return false;
 
 		m_TMP = displacement;
@@ -738,12 +740,12 @@ bool superxavix_device::execute_block()
 	{
 		// A device event may separate a load from its conditional branch.
 		// Keep the branch prefetched for the normal resumable dispatch.
-		if (!t.operand)
+		if (!t.source)
 			return false;
-		clocks -= 7;
-		if (deadline < now + clocks || !m_internal_block_grant_cb(t.accesses - 2, clocks))
+		clocks -= drc_impl::TAKEN_BRANCH_CLOCKS;
+		if (deadline < now + clocks || !m_internal_block_grant_cb(t.accesses - drc_impl::BRANCH_ACCESSES, clocks))
 			return false;
-		if (t.accesses == 5)
+		if (t.accesses > t.length)
 			m_TMP = u8(bytes >> 8);
 		m_operand = *t.source;
 		*t.dest = m_operand;
@@ -758,17 +760,17 @@ bool superxavix_device::execute_block()
 		bool const taken = BIT(result, 16);
 		u32 const count = result >> 17;
 		u32 accesses = t.accesses * count;
-		clocks = clocks * count - !taken;
+		clocks = clocks * count - (taken ? 0 : 1);
 
 		// Two RAM polls can branch back to one another. Neither load
 		// writes RAM or depends on the other register. If both branches are
 		// taken, repeat the pair only up to the next possible bus event.
 		auto const *last = &t;
 		u32 final = result;
-		if (taken && t.operand && next != m_NPC && next < 0x3ffc)
+		if (taken && t.source && next != m_NPC && next < 0x3ffc)
 		{
 			auto &other = drc.m_traces[next];
-			if (other.entry && other.dest && other.operand && other.target == m_NPC
+			if (other.entry && other.source && other.target == m_NPC
 					&& !(other.read_pages & ~drc.m_readable)
 					&& deadline >= now + clocks + other.cycles && get_u32le(drc.m_ram + next) == other.bytes)
 			{
@@ -792,7 +794,7 @@ bool superxavix_device::execute_block()
 		if (last != &t)
 			*last->dest = u8(final);
 		m_P = (m_P & ~(F_N | F_Z)) | u8(final >> 8);
-		if (t.operand)
+		if (t.source)
 			m_operand = u8(final);
 		m_TMP = drc.m_ram[last->last_pc + 1];
 		if (!taken)

@@ -231,9 +231,17 @@ u32 superxavix_device::continue_burst(u32 next)
 	return delay;
 }
 
+inline bool superxavix_device::sync_external_bus()
+{
+	if (m_bus_kind == access_kind::NONE)
+		return true;
+	u64 const cycle = active_cycle();
+	return m_bus_cycle > cycle || advance_external_bus(cycle);
+}
+
 bool superxavix_device::advance_external_bus(u64 cycle)
 {
-	while (m_bus_kind != access_kind::NONE && m_bus_cycle <= cycle)
+	do
 	{
 		if (m_bus_kind == access_kind::WRITE)
 		{
@@ -304,7 +312,7 @@ bool superxavix_device::advance_external_bus(u64 cycle)
 			m_bus_available = m_bus_cycle + 1;
 			m_bus_lanes = 0;
 		}
-	}
+	} while (m_bus_kind != access_kind::NONE && m_bus_cycle <= cycle);
 	return true;
 }
 
@@ -321,7 +329,7 @@ inline ATTR_FORCE_INLINE u32 superxavix_device::wait_for_grant(u32 clocks)
 		if (granted > 0)
 			return granted;
 		// An outstanding external burst can progress while an internal request waits.
-		if (m_bus_kind != access_kind::NONE && m_bus_cycle <= active_cycle() && !advance_external_bus(active_cycle()))
+		if (!sync_external_bus())
 			return 0;
 		// wait_for_cycle services intervening peripheral events.
 		u32 const delay = granted ? -granted : 1;
@@ -429,11 +437,11 @@ u8 superxavix_device::memory_access(u32 address, access_kind kind, u8 data)
 		}
 		else
 		{
-			if (m_bus_kind != access_kind::NONE && m_bus_cycle <= active_cycle() && !advance_external_bus(active_cycle()))
+			if (!sync_external_bus())
 				return 0;
 			if (wait_for_cycle(m_access_cycle))
 				return 0;
-			if (m_bus_kind != access_kind::NONE && m_bus_cycle <= active_cycle() && !advance_external_bus(active_cycle()))
+			if (!sync_external_bus())
 				return 0;
 		}
 
@@ -473,7 +481,7 @@ u8 superxavix_device::memory_access(u32 address, access_kind kind, u8 data)
 
 	for (;;)
 	{
-		if (m_bus_kind != access_kind::NONE && m_bus_cycle <= active_cycle() && !advance_external_bus(active_cycle()))
+		if (!sync_external_bus())
 			return 0;
 		if (m_data_lanes)
 		{
@@ -550,8 +558,7 @@ void superxavix_device::read_idle(u32 address)
 	if (!sync_events())
 		return;
 	observe_address(address);
-	if (m_bus_kind != access_kind::NONE)
-		advance_external_bus(active_cycle());
+	sync_external_bus();
 }
 
 u8 superxavix_device::mi_superxavix::read_sync(u16 address)

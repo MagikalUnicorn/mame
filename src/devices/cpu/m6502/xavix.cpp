@@ -106,13 +106,13 @@ void xavix_device::device_start()
 		save_item(NAME(m_codebank_stack));
 		save_item(NAME(m_codebank_stack_pointer));
 	}
-	if (!m_bus_read_cb.isnull() || !m_write_wait_cb.isunset())
-		save_item(NAME(m_external_clock_remainder));
+	if (!m_bus_read_cb.isnull() || !m_bus_write_cb.isnull() || !m_write_wait_cb.isunset())
+		save_item(NAME(m_bus_phase));
 }
 
 void xavix_device::device_reset()
 {
-	m_external_clock_remainder = 0;
+	m_bus_phase = 0;
 	if (m_use_separate_codebank_stack)
 	{
 		m_codebank_stack_pointer = CODEBANK_STACK_MASK;
@@ -263,9 +263,9 @@ void xavix_device::add_wait_clocks(u8 clocks)
 {
 	// The opcode core counts one cycle per access. External transfers and low-bus
 	// waits share the fractional part of the next CPU cycle.
-	u32 const wait = clocks + m_external_clock_remainder;
+	u32 const wait = clocks + m_bus_phase;
 	access_after_delay(wait / m_clock_divider);
-	m_external_clock_remainder = wait % m_clock_divider;
+	m_bus_phase = wait % m_clock_divider;
 }
 
 // opcode reads
@@ -352,9 +352,9 @@ void xavix_device::mi_xavix::write_banked(uint32_t adr, uint8_t val)
 	if (m_base->machine().side_effects_disabled() || m_base->access_to_be_redone_noclear())
 		return;
 
-	u8 const extra = m_base->m_bus_write_cb.isnull() ? 0 : m_base->m_bus_write_cb(adr, val, wait);
-	if (wait || extra)
-		m_base->add_wait_clocks(extra ? extra : 1);
+	u8 const extra = m_base->m_bus_write_cb.isnull() ? u8(wait) : m_base->m_bus_write_cb(adr, val, wait);
+	if (extra)
+		m_base->add_wait_clocks(extra);
 }
 
 void xavix_device::set_codebank(uint8_t bank)

@@ -119,6 +119,7 @@ private:
 
 	u8 memory_access(u32 address, access_kind kind, u8 data = 0);
 	bool wait_for_cycle(u64 cycle);
+	bool sync_external_bus();
 	bool advance_external_bus(u64 cycle);
 	bool start_external_access();
 	u32 wait_for_grant(u32 clocks);
