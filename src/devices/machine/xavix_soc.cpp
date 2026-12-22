@@ -448,9 +448,17 @@ u64 superxavix_soc_device::shared_clock() const
 	return m_maincpu->local_time() <= clocks_to_attotime(now) ? now : ~u64(0);
 }
 
-u64 superxavix_soc_device::next_update() const
+auto superxavix_soc_device::next_update() const -> pending_update
 {
-	return std::min({ m_bus->next_update().first, m_sound->next_update().first, m_adc->next_update().first });
+	// Order requests at the same master clock by their issue sequence.
+	auto const bus = m_bus->next_update();
+	auto const sound = m_sound->next_update();
+	auto const adc = m_adc->next_update();
+	if (bus <= sound && bus <= adc)
+		return { bus.first, peripheral::BUS };
+	if (sound <= adc)
+		return { sound.first, peripheral::SOUND };
+	return { adc.first, peripheral::ADC };
 }
 
 bool superxavix_soc_device::slice_start(u64 &start, u64 &deadline)
@@ -465,13 +473,13 @@ bool superxavix_soc_device::slice_start(u64 &start, u64 &deadline)
 
 	if (machine().scheduler().first_timer() == m_wakeup)
 		m_wakeup->enable(false);
-	deadline = next_update();
+	deadline = next_update().clock;
 	return true;
 }
 
 void superxavix_soc_device::slice_end(u64 now)
 {
-	u64 next = next_update();
+	u64 next = next_update().clock;
 	if (next <= now && (!m_wakeup->enabled() || m_wakeup->expire() > m_maincpu->local_time()))
 		next = internal_update(now);
 
@@ -498,34 +506,36 @@ u64 superxavix_soc_device::request_update(u64 when)
 		if (shared_clock() == ~u64(0))
 			return 0;
 		if (m_dispatch_clock == ~u64(0))
-			schedule_wakeup(std::min(when, next_update()));
+			schedule_wakeup(std::min(when, next_update().clock));
 	}
 	return ++m_order;
 }
 
 u64 superxavix_soc_device::internal_update(u64 now)
 {
-	// A sound request can advance a bus grant. Select again after each
-	// update, breaking ties in issue order.
+	// A sound request can advance a bus grant. Select again after each update.
 	for (;;)
 	{
-		auto const bus = m_bus->next_update();
-		auto const sound = m_sound->next_update();
-		auto const adc = m_adc->next_update();
-		auto const next = std::min(bus, std::min(sound, adc));
-		if (next.first > now)
+		auto const next = next_update();
+		if (next.clock > now)
 		{
 			m_dispatch_clock = ~u64(0);
-			return next.first;
+			return next.clock;
 		}
 
-		m_dispatch_clock = next.first;
-		if (next == bus)
+		m_dispatch_clock = next.clock;
+		switch (next.source)
+		{
+		case peripheral::BUS:
 			m_bus->internal_update(m_dispatch_clock);
-		else if (next == sound)
+			break;
+		case peripheral::SOUND:
 			m_sound->internal_update(peripheral_clock(*m_sound));
-		else
+			break;
+		case peripheral::ADC:
 			m_adc->internal_update(peripheral_clock(*m_adc));
+			break;
+		}
 	}
 }
 

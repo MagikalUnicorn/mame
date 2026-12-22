@@ -23,6 +23,10 @@ protected:
 	virtual void device_reset() override ATTR_COLD;
 
 private:
+	static bool consecutive_writes(u64 clocks);
+	static u8 shift_distance(u8 control);
+	static u8 shift(u8 value, u8 control, u8 distance);
+
 	void original_shift_w(u8 data);
 	u8 shift_ctrl_r();
 	void shift_ctrl_w(u8 data);

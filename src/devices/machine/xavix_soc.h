@@ -223,9 +223,16 @@ protected:
 	virtual void configure_io(machine_config &config) override ATTR_COLD;
 
 private:
+	enum class peripheral { BUS, SOUND, ADC };
+	struct pending_update
+	{
+		u64 clock;
+		peripheral source;
+	};
+
 	u64 peripheral_clock(device_t const &source) const;
 	u64 shared_clock() const;
-	u64 next_update() const;
+	pending_update next_update() const;
 	bool slice_start(u64 &start, u64 &deadline);
 	void slice_end(u64 now);
 	u64 request_update(u64 when);

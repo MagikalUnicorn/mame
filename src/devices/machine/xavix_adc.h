@@ -51,6 +51,8 @@ private:
 	static constexpr std::array<u8, 8> ORIGINAL_RATE_DIVIDERS = { 32, 64, 128, 1, 2, 4, 8, 16 };
 	static constexpr u32 ORIGINAL_CONVERSION_EDGES = 9;
 	static constexpr std::array<u16, 8> XAVIX2000_RELOAD_COUNTS = { 511, 1024, 2047, 22, 31, 63, 127, 255 };
+	static constexpr u32 HOLD_STATE = 2;
+	static constexpr u32 RESULT_STATE = 10;
 
 	struct access_time
 	{
@@ -69,10 +71,14 @@ private:
 	u8 sample_input();
 	u64 current_clock() const;
 	access_time access_clocks();
+	void begin_step();
 	u32 original_half_period(u8 rate) const;
+	std::pair<u32, u32> original_period_and_phase() const;
+	void change_original_rate(u8 previous);
 	void schedule_original_completion();
 	void check_original_completion(u64 now);
 	void advance_original(u64 clocks);
+	u32 clocks_to_phase(u32 phase) const;
 	u32 clocks_to_completion() const;
 	void advance(u64 clocks);
 	void start_conversion(bool busy);

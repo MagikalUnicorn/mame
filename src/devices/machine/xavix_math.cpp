@@ -23,39 +23,6 @@
 #define VERBOSE 0
 #include "logmacro.h"
 
-namespace {
-
-// An original XaviX internal bus cycle takes three master clocks, or four
-// with a wait state.
-bool consecutive_writes(u64 clocks)
-{
-	return clocks == 3 || clocks == 4;
-}
-
-// A signed four-bit count selects the direction. Seven arithmetic right
-// shifts already fill the byte with its sign.
-u8 shift_distance(u8 control)
-{
-	u8 const distance = std::abs(util::sext(control, 4));
-	return BIT(control, 7) ? std::min<u8>(distance, 7) : distance;
-}
-
-u8 shift(u8 value, u8 control, u8 distance)
-{
-	bool const right = BIT(control, 3);
-	if (BIT(control, 7))
-	{
-		if (right)
-			return s8(value) >> distance;
-		return (value & 0x80) | ((value << distance) & 0x7f);
-	}
-	if (BIT(control, 6))
-		return std::rotl(value, right ? -distance : distance);
-	return right ? (value >> distance) : (value << distance);
-}
-
-} // anonymous namespace
-
 DEFINE_DEVICE_TYPE(XAVIX_MATH, xavix_math_device, "xavix_math", "XaviX Math Unit")
 
 xavix_math_device::xavix_math_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock, xavix_generation generation)
@@ -119,6 +86,35 @@ void xavix_math_device::device_reset()
 	m_multiplicand = 0;
 	m_multiplier = 0;
 	m_result = 0;
+}
+
+// An original XaviX internal bus cycle takes three master clocks, or four
+// with a wait state.
+bool xavix_math_device::consecutive_writes(u64 clocks)
+{
+	return clocks == 3 || clocks == 4;
+}
+
+// A signed four-bit count selects the direction. Seven arithmetic right
+// shifts already fill the byte with its sign.
+u8 xavix_math_device::shift_distance(u8 control)
+{
+	u8 const distance = std::abs(util::sext(control, 4));
+	return BIT(control, 7) ? std::min<u8>(distance, 7) : distance;
+}
+
+u8 xavix_math_device::shift(u8 value, u8 control, u8 distance)
+{
+	bool const right = BIT(control, 3);
+	if (BIT(control, 7))
+	{
+		if (right)
+			return s8(value) >> distance;
+		return (value & 0x80) | ((value << distance) & 0x7f);
+	}
+	if (BIT(control, 6))
+		return std::rotl(value, right ? -distance : distance);
+	return right ? (value >> distance) : (value << distance);
 }
 
 // In its 3D stages epo_guru loads $7ff1 before shifting and reads the result there.

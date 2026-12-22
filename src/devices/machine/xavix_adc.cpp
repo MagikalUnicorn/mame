@@ -81,6 +81,12 @@ void xavix_adc_device::device_start()
 		save_item(NAME(m_original_completion_clock));
 		save_item(NAME(m_original_phase));
 	}
+	else
+	{
+		save_item(NAME(m_converter_state));
+		save_item(NAME(m_clock_phase));
+		save_item(NAME(m_conversion_pulse));
+	}
 	if (m_audio_input_count)
 		m_audio_stream = stream_alloc(m_audio_input_count, 0, SAMPLE_RATE_INPUT_ADAPTIVE);
 
@@ -88,13 +94,10 @@ void xavix_adc_device::device_start()
 	save_item(NAME(m_result));
 	save_item(NAME(m_converter_result));
 	save_item(NAME(m_converter_sample));
-	save_item(NAME(m_converter_state));
 	save_item(NAME(m_rate_select));
 	save_item(NAME(m_tablet_ctrl));
-	save_item(NAME(m_clock_phase));
 	save_item(NAME(m_countdown));
 	save_item(NAME(m_request_pending));
-	save_item(NAME(m_conversion_pulse));
 	save_item(NAME(m_result_pending));
 	save_item(NAME(m_capture_edge));
 	save_item(NAME(m_last_update_ticks));
@@ -150,23 +153,7 @@ void xavix_adc_device::start_conversion(bool busy)
 	}
 }
 
-u32 xavix_adc_device::original_half_period(u8 rate) const
-{
-	return m_converter_clock_divider * ORIGINAL_RATE_DIVIDERS[rate];
-}
-
-void xavix_adc_device::schedule_original_completion()
-{
-	// The selected divider bit rises after a half-period, then once per
-	// period. DATA, DONE and IRQ become visible one master clock later
-	// than the final converter edge.
-	u32 const half = original_half_period(m_rate_select);
-	u32 const phase = (m_original_phase + half) % (2 * half);
-	u32 const clocks = m_countdown ? m_countdown * 2 * half - phase + 1 : 1;
-	m_original_completion_clock = m_last_update_ticks + clocks;
-}
-
-void xavix_adc_device::advance_original(u64 clocks)
+void xavix_adc_device::begin_step()
 {
 	m_capture_edge = false;
 	if (m_result_pending)
@@ -174,20 +161,50 @@ void xavix_adc_device::advance_original(u64 clocks)
 		m_result = m_converter_result;
 		m_result_pending = false;
 	}
+}
+
+u32 xavix_adc_device::original_half_period(u8 rate) const
+{
+	return m_converter_clock_divider * ORIGINAL_RATE_DIVIDERS[rate];
+}
+
+std::pair<u32, u32> xavix_adc_device::original_period_and_phase() const
+{
+	// Measure phase from the rising edge of the selected divider bit.
+	u32 const half = original_half_period(m_rate_select);
+	return { 2 * half, (m_original_phase + half) % (2 * half) };
+}
+
+void xavix_adc_device::schedule_original_completion()
+{
+	// DATA, DONE and IRQ become visible one master clock after the final edge.
+	auto const [period, phase] = original_period_and_phase();
+	u32 const clocks = m_countdown ? m_countdown * period - phase + 1 : 1;
+	m_original_completion_clock = m_last_update_ticks + clocks;
+}
+
+void xavix_adc_device::advance_original(u64 clocks)
+{
+	begin_step();
 	if (!m_countdown)
 		return;
 
-	u32 const half = original_half_period(m_rate_select);
-	u32 const phase = (m_original_phase + half) % (2 * half);
-	u64 const edges = (phase + clocks) / (2 * half);
+	auto const [period, phase] = original_period_and_phase();
+	u64 const edges = (phase + clocks) / period;
 	if (edges && m_request_pending)
 	{
 		m_request_pending = false;
 		m_converter_sample = sample_input();
-		m_capture_edge = phase + clocks == 2 * half;
+		m_capture_edge = phase + clocks == period;
 	}
 	m_original_phase += clocks;
 	m_countdown -= std::min<u64>(m_countdown, edges);
+}
+
+u32 xavix_adc_device::clocks_to_phase(u32 phase) const
+{
+	// The request latch follows the converter edge by one master clock.
+	return ((phase - m_clock_phase) & (m_converter_clock_divider - 1)) + 1;
 }
 
 u32 xavix_adc_device::clocks_to_completion() const
@@ -205,18 +222,13 @@ void xavix_adc_device::advance(u64 clocks)
 	{
 		// Split at the request latch. Between latches, advance both sides of
 		// the divider together, including any interrupted conversion.
-		u32 const latch = ((half_period - m_clock_phase) & phase_mask) + 1;
+		u32 const latch = clocks_to_phase(half_period);
 		u64 const step = (m_request_pending || m_conversion_pulse) ? std::min<u64>(clocks, latch) : clocks;
 		u32 const phase = (m_clock_phase + step) & phase_mask;
 		u64 const ticks = (m_clock_phase + step) >> std::countr_zero(m_converter_clock_divider);
 		u64 const edges = ticks + (phase >= half_period) - (m_clock_phase >= half_period);
 
-		m_capture_edge = false;
-		if (m_result_pending)
-		{
-			m_result = m_converter_result;
-			m_result_pending = false;
-		}
+		begin_step();
 
 		if (m_conversion_pulse)
 		{
@@ -242,15 +254,15 @@ void xavix_adc_device::advance(u64 clocks)
 				// Hold the input after two periods and publish the result one
 				// master clock after the tenth edge, even across a long step.
 				u64 const next = m_converter_state + edges;
-				if (m_converter_state <= 2 && next > 2)
+				if (m_converter_state <= HOLD_STATE && next > HOLD_STATE)
 				{
 					m_converter_sample = sample_input();
-					m_capture_edge = next == 3 && phase == half_period;
+					m_capture_edge = next == HOLD_STATE + 1 && phase == half_period;
 				}
-				if (m_converter_state <= 10 && next > 10)
+				if (m_converter_state <= RESULT_STATE && next > RESULT_STATE)
 				{
 					m_converter_result = m_converter_sample;
-					m_result_pending = next == 11 && phase == half_period;
+					m_result_pending = next == RESULT_STATE + 1 && phase == half_period;
 					if (!m_result_pending)
 						m_result = m_converter_result;
 				}
@@ -344,22 +356,21 @@ void xavix_adc_device::schedule_conversion()
 		return;
 	}
 
-	u32 const phase_mask = m_converter_clock_divider - 1;
 	u32 const half_period = m_converter_clock_divider / 2;
 
 	u32 clocks = std::numeric_limits<u32>::max();
 	if (m_request_pending || m_conversion_pulse)
-		clocks = ((half_period - m_clock_phase) & phase_mask) + 1;
+		clocks = clocks_to_phase(half_period);
 	if (m_converter_state || m_conversion_pulse)
 	{
-		u32 const edge = ((half_period - 1 - m_clock_phase) & phase_mask) + 1;
+		u32 const edge = clocks_to_phase(half_period - 1);
 		if (m_conversion_pulse)
 			clocks = std::min(clocks, edge);
-		else if (m_converter_state <= 10)
+		else if (m_converter_state <= RESULT_STATE)
 		{
 			// Only the hold and result edges are visible outside the converter.
 			// Control and rate writes advance any intermediate states first.
-			u32 const next = m_converter_state <= 2 ? 2 : 10;
+			u32 const next = m_converter_state <= HOLD_STATE ? HOLD_STATE : RESULT_STATE;
 			clocks = std::min(clocks, edge + (next - m_converter_state) * m_converter_clock_divider);
 		}
 	}
@@ -475,45 +486,43 @@ void xavix_adc_device::rate_select_w(u8 data)
 {
 	LOG("%s: rate_select_w %02x\n", machine().describe_context(), data);
 	synchronize(access_clocks().end);
-	data &= 0x07;
-	if (m_rate_select != data)
-	{
-		u8 const previous = m_rate_select;
-		m_rate_select = data;
-		if (m_generation == xavix_generation::ORIGINAL && m_countdown)
-		{
-			// Changing taps preserves the divider. Count a rising edge
-			// and end tracking if the new hold interval has elapsed.
-			u32 const old_half = original_half_period(previous);
-			u32 const half = original_half_period(data);
-			if (m_request_pending && m_original_phase >= half)
-			{
-				m_request_pending = false;
-				m_converter_sample = sample_input();
-				m_capture_edge = true;
-				--m_countdown;
-			}
-			else if (m_original_phase & half)
-			{
-				// Switching from rate 2 to 1 can advance conversion by one
-				// period even with both taps high. Measurements fit a brief
-				// low level if either intermediate selection (0 or 3) is low.
-				bool const intermediate_low = (previous == 2) && (data == 1)
-						&& (!(m_original_phase & original_half_period(0)) || !(m_original_phase & original_half_period(3)));
-				if (!(m_original_phase & old_half) || intermediate_low)
-					--m_countdown;
-			}
-			else if ((previous == 0) && (data == 3) && !m_request_pending)
-			{
-				// Switching from rate 0 to 3 also clocks the converter with
-				// both taps low, unless the old tap just fell on this clock.
-				if (!(m_original_phase & old_half) && !((m_original_phase - 1) & old_half))
-					--m_countdown;
-			}
-			schedule_original_completion();
-		}
-	}
+	u8 const previous = std::exchange(m_rate_select, data & 0x07);
+	if (m_generation == xavix_generation::ORIGINAL && m_countdown && m_rate_select != previous)
+		change_original_rate(previous);
 	schedule_conversion();
+}
+
+void xavix_adc_device::change_original_rate(u8 previous)
+{
+	// Changing taps preserves the divider. Count a rising edge
+	// and end tracking if the new hold interval has elapsed.
+	u32 const old_half = original_half_period(previous);
+	u32 const half = original_half_period(m_rate_select);
+	if (m_request_pending && m_original_phase >= half)
+	{
+		m_request_pending = false;
+		m_converter_sample = sample_input();
+		m_capture_edge = true;
+		--m_countdown;
+	}
+	else if (m_original_phase & half)
+	{
+		// Switching from rate 2 to 1 can advance conversion by one
+		// period even with both taps high. Measurements fit a brief
+		// low level if either intermediate selection (0 or 3) is low.
+		bool const intermediate_low = (previous == 2) && (m_rate_select == 1)
+				&& (!(m_original_phase & original_half_period(0)) || !(m_original_phase & original_half_period(3)));
+		if (!(m_original_phase & old_half) || intermediate_low)
+			--m_countdown;
+	}
+	else if ((previous == 0) && (m_rate_select == 3) && !m_request_pending)
+	{
+		// Switching from rate 0 to 3 also clocks the converter with
+		// both taps low, unless the old tap just fell on this clock.
+		if (!(m_original_phase & old_half) && !((m_original_phase - 1) & old_half))
+			--m_countdown;
+	}
+	schedule_original_completion();
 }
 
 u8 xavix_adc_device::tablet_ctrl_r()
