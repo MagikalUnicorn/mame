@@ -321,7 +321,7 @@ void xavix_soc_device::configure_common(machine_config &config, xavix_generation
 	XAVIX_TIMER(config, m_timer, DERIVED_CLOCK(1, 1), generation);
 	m_timer->set_irq_callback(m_intc, FUNC(xavix_intc_device::timer_irq_w));
 
-	XAVIX_DMA(config, m_dma, DERIVED_CLOCK(1, 1));
+	XAVIX_DMA(config, m_dma, DERIVED_CLOCK(1, 1), generation);
 	m_dma->irq_callback().set(m_intc, FUNC(xavix_intc_device::irq_w<xavix_intc_device::IRQ_DMA>));
 
 	XAVIX_SOUND(config, m_sound, DERIVED_CLOCK(1, 1));

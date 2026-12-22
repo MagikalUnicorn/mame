@@ -38,8 +38,9 @@
 
 DEFINE_DEVICE_TYPE(XAVIX_DMA, xavix_dma_device, "xavix_dma", "XaviX DMA Controller")
 
-xavix_dma_device::xavix_dma_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock)
+xavix_dma_device::xavix_dma_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock, xavix_generation generation)
 	: device_t(mconfig, XAVIX_DMA, tag, owner, clock)
+	, m_generation(generation)
 	, m_bus_request_cb(*this)
 	, m_read_clocks_cb(*this)
 	, m_completion_clocks_cb(*this, 2)
@@ -71,7 +72,7 @@ void xavix_dma_device::device_start()
 	save_item(NAME(m_len));
 	save_item(NAME(m_ctrl));
 	save_item(NAME(m_mode));
-	if (m_bus_request_cb.isnull())
+	if (!buffered())
 	{
 		m_transfer_timer = timer_alloc(FUNC(xavix_dma_device::transfer_tick), this);
 		save_item(NAME(m_pending_data));
@@ -81,9 +82,9 @@ void xavix_dma_device::device_start()
 		save_item(NAME(m_buffer));
 		save_item(NAME(m_buffer_read));
 	}
-	if (!m_bus_request_cb.isnull() || !m_read_clocks_cb.isnull())
+	if (m_generation != xavix_generation::XAVIX_2000)
 		m_completion_timer = timer_alloc(FUNC(xavix_dma_device::completion_tick), this);
-	if (!m_read_clocks_cb.isnull())
+	if (m_generation == xavix_generation::ORIGINAL)
 	{
 		save_item(NAME(m_external_release));
 		save_item(NAME(m_source_latched));
@@ -127,10 +128,10 @@ void xavix_dma_device::ctrl_w(u8 data)
 		if (m_completion_timer && m_completion_timer->enabled())
 		{
 			// On SuperXaviX the completion timer must still clear Run.
-			if (m_bus_request_cb.isnull())
-				m_completion_timer->enable(false);
-			else
+			if (buffered())
 				m_completion_timer->set_param(1);
+			else
+				m_completion_timer->enable(false);
 		}
 	}
 
@@ -144,7 +145,7 @@ void xavix_dma_device::ctrl_w(u8 data)
 	if (get_u16le(m_len.data()))
 	{
 		m_ctrl |= 0x01;
-		if (m_bus_request_cb.isnull())
+		if (!buffered())
 			schedule_transfer(!m_in_destination_callback);
 		else
 		{
@@ -155,10 +156,10 @@ void xavix_dma_device::ctrl_w(u8 data)
 	}
 	else if (!m_mode)
 	{
-		if (m_bus_request_cb.isnull())
-			complete_transfer(BIT(data, 7));
-		else
+		if (buffered())
 			m_completion_timer->adjust(clocks_to_attotime(1), BIT(data, 7));
+		else
+			complete_transfer(BIT(data, 7));
 	}
 }
 
@@ -171,7 +172,7 @@ void xavix_dma_device::src_w(offs_t offset, u8 data)
 {
 	LOG("%s: dma_src_w (%02x) %02x\n", machine().describe_context(), offset, data);
 	m_src[offset] = data;
-	if (!offset && !m_bus_request_cb.isnull())
+	if (!offset && buffered())
 		m_buffer_read = data & 7;
 }
 
@@ -198,7 +199,7 @@ void xavix_dma_device::len_w(offs_t offset, u8 data)
 	LOG("%s: dma_len_w (%02x) %02x\n", machine().describe_context(), offset, data);
 	bool const empty = !get_u16le(m_len.data());
 	m_len[offset] = data & (offset ? 0x7f : 0xff);
-	if (m_bus_request_cb.isnull())
+	if (!buffered())
 		schedule_transfer();
 	else if (empty && read_requested())
 		m_bus_request_cb();
@@ -221,7 +222,7 @@ u32 xavix_dma_device::source_address() const
 
 bool xavix_dma_device::read_requested() const
 {
-	return !m_bus_request_cb.isnull() && active() && !write_requested() && get_u16le(m_len.data()) && !m_completion_timer->enabled();
+	return buffered() && active() && !write_requested() && get_u16le(m_len.data()) && !m_completion_timer->enabled();
 }
 
 u8 xavix_dma_device::burst_length() const
@@ -233,7 +234,7 @@ void xavix_dma_device::accept_read(u32 address, u8 lanes)
 {
 	assert(lanes == 1 || lanes == 2);
 	u16 const length = get_u16le(m_len.data());
-	if (m_bus_request_cb.isnull() || !active() || !length || m_completion_timer->enabled())
+	if (!buffered() || !active() || !length || m_completion_timer->enabled())
 		return;
 
 	// An odd source uses only the upper lane of the first word.
@@ -308,7 +309,7 @@ void xavix_dma_device::schedule_transfer(bool start)
 
 	// A read carries the following write delay in half-rate ticks.
 	// Keep fixed phases on half-rate edges for coincident CPU accesses.
-	if (!m_read_clocks_cb.isnull())
+	if (m_generation == xavix_generation::ORIGINAL)
 		m_transfer_timer->adjust(clocks_to_attotime(m_read_clocks_cb(source_address(), start)), 1);
 	else
 		m_transfer_timer->adjust(attotime::from_ticks(2, clock() / 2), 2);
@@ -329,13 +330,13 @@ void xavix_dma_device::update_irq()
 
 TIMER_CALLBACK_MEMBER(xavix_dma_device::completion_tick)
 {
-	if (m_bus_request_cb.isnull())
+	if (buffered())
+		complete_transfer(param != 0);
+	else
 	{
 		m_ctrl |= 0x80;
 		update_irq();
 	}
-	else
-		complete_transfer(param != 0);
 }
 
 TIMER_CALLBACK_MEMBER(xavix_dma_device::transfer_tick)
@@ -352,7 +353,7 @@ TIMER_CALLBACK_MEMBER(xavix_dma_device::transfer_tick)
 			m_pending_data = m_source_read_cb(source);
 		put_u24le(m_src.data(), (source + 1) & 0xffffff);
 		put_u16le(m_len.data(), remaining);
-		if (remaining || !m_completion_timer)
+		if (remaining || (m_generation == xavix_generation::XAVIX_2000))
 		{
 			m_transfer_timer->adjust(attotime::from_ticks(param, clock() / 2));
 			if (!remaining)

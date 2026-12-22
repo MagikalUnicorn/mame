@@ -25,16 +25,26 @@ public:
 	template <typename... T> void set_update_callback(T &&... args) { m_update_cb.set(std::forward<T>(args)...); }
 	template <typename... T> void set_clock_callback(T &&... args) { m_clock_cb.set(std::forward<T>(args)...); }
 
-
 	void set_clients(
 			required_device<xavix_video_device> const &video,
 			required_device<xavix_sound_device> const &sound,
 			required_device<xavix_dma_device> const &dma) ATTR_COLD;
+	void map(address_map &map) ATTR_COLD;
+
+	// Original XaviX bus clients
 	auto cpu_phase_callback() { return m_cpu_phase_cb.bind(); }
 	auto external_access_clocks_callback() { return m_external_access_clocks_cb.bind(); }
 	auto graphics_read_callback() { return m_graphics_read_cb.bind(); }
-
-	void map(address_map &map) ATTR_COLD;
+	int cpu_wait_r() const;
+	u8 cpu_access(u8 access_clocks, bool forced_wait);
+	void before_cpu_access(u8 clocks);
+	u32 dma_read_clocks(offs_t source, bool start);
+	u8 dma_completion_clocks(offs_t source);
+	u8 undriven_r(u8 last_data, u8 access_clocks);
+	u8 sample_external_r(u8 last_data);
+	void sprite_access();
+	void sound_read(offs_t address, u8 data);
+	void update_bus_demand();
 
 	// SuperXaviX bus clients
 	void set_plotter(required_device<superxavix_plotter_device> const &plotter) ATTR_COLD;
@@ -47,17 +57,6 @@ public:
 	void sound_request(bool envelope, bool external, u32 address);
 	void dma_request();
 	void sprite_request();
-
-	int cpu_wait_r() const;
-	u8 cpu_access(u8 access_clocks, bool forced_wait);
-	void before_cpu_access(u8 clocks);
-	u32 dma_read_clocks(offs_t source, bool start);
-	u8 dma_completion_clocks(offs_t source);
-	u8 undriven_r(u8 last_data, u8 access_clocks);
-	u8 sample_external_r(u8 last_data);
-	void sprite_access();
-	void sound_read(offs_t address, u8 data);
-	void update_bus_demand();
 
 	// SuperXaviX peripheral scheduling
 	std::pair<u64, u64> next_update() const { return { m_update_order ? m_next_grant : ~u64(0), m_update_order }; }
@@ -79,15 +78,14 @@ private:
 		DISPLAY = 0x008,
 		SPRITE = 0x020,
 		PLOTTER = 0x100,
-		DMA = 0x200,
-		CPU_DATA = 0x400,
-		CPU_INSTRUCTION = 0x800
+		DMA = 0x200
 	};
 
 	static constexpr u8 VIDEO_PRIORITY = 1;
 	static constexpr u8 CPU_PRIORITY = 3;
-	static constexpr u16 INTERNAL_PRIORITY[4] = { 0, DISPLAY | SPRITE | PLOTTER, DMA, CPU_DATA | CPU_INSTRUCTION };
-	static constexpr u16 EXTERNAL_PRIORITY[4] = { 0, DISPLAY, PLOTTER | DMA, CPU_DATA | CPU_INSTRUCTION };
+	// CPU grants check CPU_PRIORITY directly. These masks select peripheral requests only.
+	static constexpr u16 INTERNAL_PRIORITY[4] = { 0, DISPLAY | SPRITE | PLOTTER, DMA, 0 };
+	static constexpr u16 EXTERNAL_PRIORITY[4] = { 0, DISPLAY, PLOTTER | DMA, 0 };
 
 	// Both buses cycle through two-bit priorities. Original XaviX gates
 	// the table with control bit 0. SuperXaviX always consults it, and
@@ -113,11 +111,41 @@ private:
 		void advance(u32 count = 1) { slot = (slot + count) & (Slots - 1); }
 	};
 
-	static u16 select_request(u16 requests, u8 mode, bool external);
+	u64 current_clock() const;
+	u8 internal_arbiter_select_r(offs_t offset);
+	void internal_arbiter_select_w(offs_t offset, u8 data);
+	u8 internal_arbiter_ctrl_r();
+	void internal_arbiter_ctrl_w(u8 data);
+	u8 external_arbiter_select_r(offs_t offset);
+	void external_arbiter_select_w(offs_t offset, u8 data);
+	u8 external_arbiter_ctrl_r();
+	void external_arbiter_ctrl_w(u8 data);
+
+	// Original XaviX scanline demand and DMA contention
+	// RAM loops give these extra master clocks per 910
+	// internal accesses for zero to six planes at each tile spacing.
+	static constexpr std::array<u8, 7> TILE8_WAIT_CLOCKS = { 0, 33, 36, 39, 49, 89, 96 };
+	static constexpr std::array<u8, 7> TILE16_WAIT_CLOCKS = { 0, 13, 17, 30, 37, 45, 49 };
+
+	struct sound_access
+	{
+		u64 clock;
+		u8 length;
+		u8 data;
+	};
+
 	TIMER_CALLBACK_MEMBER(bus_scanline);
+	bool dma_pending() const;
+	u8 arbitrate_dma(u8 cpu_clocks, u8 phase, bool cpu_first);
+	u8 external_wait(u8 access_clocks, u32 idle);
+	u32 service_external_requests(u64 now, std::optional<u8> dma_access = {}, u8 launch = 0);
+	void advance_column();
+
+	// SuperXaviX bus grants
+	static u16 select_request(u16 requests, u8 mode, bool external);
+	TIMER_CALLBACK_MEMBER(super_bus_scanline);
 	TIMER_CALLBACK_MEMBER(super_bus_tick);
 	bool grant_pending() const { return m_update_order || m_grant_timer->enabled(); }
-	u64 current_clock() const;
 	u16 pending_requests(u16 pending, u64 cycle) const;
 	u16 internal_requests(u64 cycle) const;
 
@@ -137,19 +165,6 @@ private:
 	void service_external(u64 cycle);
 	void arm_bus(u64 now);
 	void complete_sound_read(u16 client);
-	bool dma_pending() const;
-	u8 arbitrate_dma(u8 cpu_clocks, u8 phase, bool cpu_first);
-	u8 external_wait(u8 access_clocks, u32 idle);
-	u32 service_external_requests(u64 now, std::optional<u8> dma_access = {}, u8 launch = 0);
-	void advance_column();
-	u8 internal_arbiter_select_r(offs_t offset);
-	void internal_arbiter_select_w(offs_t offset, u8 data);
-	u8 internal_arbiter_ctrl_r();
-	void internal_arbiter_ctrl_w(u8 data);
-	u8 external_arbiter_select_r(offs_t offset);
-	void external_arbiter_select_w(offs_t offset, u8 data);
-	u8 external_arbiter_ctrl_r();
-	void external_arbiter_ctrl_w(u8 data);
 
 	xavix_generation const m_generation;
 	required_device<xavix_video_device> m_video;
@@ -161,9 +176,11 @@ private:
 	devcb_read8 m_graphics_read_cb;
 	device_delegate<u8 (offs_t)> m_memory_control_cb;
 
+	emu_timer *m_scanline_timer;
 	arbiter<16> m_internal;
 	arbiter<8> m_external;
 
+	// SuperXaviX
 	emu_timer *m_grant_timer;
 	device_delegate<u64 (u64)> m_update_cb;
 	device_delegate<u64 (device_t const &)> m_clock_cb;
@@ -185,13 +202,11 @@ private:
 	external_transfer m_burst;
 	external_transfer m_steal;
 
-	emu_timer *m_scanline_timer;
+	// Original XaviX
 	u32 m_line_clocks;
 	u32 m_sound_reads;
 	u32 m_line_sound_reads;
-	std::array<u8, 256> m_sound_data;
-	std::array<u64, 256> m_sound_clock;
-	std::array<u8, 256> m_sound_length;
+	std::array<sound_access, 256> m_sound_queue;
 	u8 m_sound_position;
 	u8 m_sound_head;
 	xavix_video_device::fetch_addresses m_graphics_fetches;

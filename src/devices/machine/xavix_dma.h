@@ -6,6 +6,8 @@
 
 #pragma once
 
+#include "xavix_generation.h"
+
 #include <array>
 #include <optional>
 #include <utility>
@@ -13,7 +15,7 @@
 class xavix_dma_device : public device_t
 {
 public:
-	xavix_dma_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock);
+	xavix_dma_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock, xavix_generation generation = xavix_generation::SUPER_XAVIX);
 
 	template <typename... T> void set_bus_request_callback(T &&... args) { m_bus_request_cb.set(std::forward<T>(args)...); }
 	template <typename... T> void set_read_clocks_callback(T &&... args) { m_read_clocks_cb.set(std::forward<T>(args)...); }
@@ -40,7 +42,7 @@ public:
 	// SuperXaviX uses separate external read and internal write grants.
 	bool read_requested() const;
 	// Bit 2 distinguishes a full four-byte buffer from an empty one.
-	bool write_requested() const { return !m_bus_request_cb.isnull() && (m_buffer_read != (m_src[0] & 7)); }
+	bool write_requested() const { return buffered() && (m_buffer_read != (m_src[0] & 7)); }
 	u32 source_address() const;
 	u8 burst_length() const;
 	void accept_read(u32 address, u8 lanes);
@@ -52,6 +54,7 @@ protected:
 	virtual void device_reset() override ATTR_COLD;
 
 private:
+	bool buffered() const { return m_generation == xavix_generation::SUPER_XAVIX; }
 	u8 ctrl_r();
 	void ctrl_w(u8 data);
 	u8 src_r(offs_t offset);
@@ -69,6 +72,7 @@ private:
 	TIMER_CALLBACK_MEMBER(transfer_tick);
 	TIMER_CALLBACK_MEMBER(completion_tick);
 
+	xavix_generation const m_generation;
 	device_delegate<void ()> m_bus_request_cb;
 	device_delegate<u32 (offs_t, bool)> m_read_clocks_cb;
 	devcb_read8 m_completion_clocks_cb;
