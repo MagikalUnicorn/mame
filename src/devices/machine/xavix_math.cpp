@@ -18,7 +18,9 @@
 #include "emu.h"
 #include "xavix_math.h"
 
+#include <algorithm>
 #include <bit>
+#include <cstdlib>
 
 #define VERBOSE 0
 #include "logmacro.h"

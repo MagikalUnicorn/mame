@@ -54,7 +54,7 @@ public:
 	bool cpu_internal_block_grant(u32 accesses, u32 clocks);
 	s32 cpu_external_grant(bool write, u32 clocks, u32 first, u64 now);
 	u32 cpu_burst_clocks(u32 sequential, u32 first, u32 &data_clocks);
-	void sound_request(bool envelope, bool external, u32 address);
+	void sound_request(bool envelope, u32 address);
 	void dma_request();
 	void sprite_request();
 

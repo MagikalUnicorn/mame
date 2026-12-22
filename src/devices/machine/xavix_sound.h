@@ -283,12 +283,12 @@ private:
 	void update_descriptor_tap();
 	void update_irq();
 
-	bool uses_bus_arbitration() const { return m_generation == xavix_generation::SUPER_XAVIX; }
+	bool uses_bus_grants() const { return m_generation == xavix_generation::SUPER_XAVIX; }
 	auto const &voice_order() const { return m_output_stage.parallel() ? PARALLEL_VOICE_ORDER : MULTIPLEX_VOICE_ORDER; }
 	u16 &voice_register(u32 voice, u32 index);
 	u16 descriptor_address(u32 voice, u32 field) const { return (u16(m_work_page) << 8) | (voice << 4) | field; }
 	u8 descriptor_byte_r(u32 voice, u32 field) { return m_descriptors.read_byte(descriptor_address(voice, field)); }
-	u16 descriptor_word_r(u32 voice, u32 field) { return uses_bus_arbitration() ? m_envelope_latch : u16(descriptor_byte_r(voice, field)) | (u16(descriptor_byte_r(voice, field + 1)) << 8); }
+	u16 descriptor_word_r(u32 voice, u32 field) { return uses_bus_grants() ? m_envelope_latch : u16(descriptor_byte_r(voice, field)) | (u16(descriptor_byte_r(voice, field + 1)) << 8); }
 	void descriptor_byte_w(u32 voice, u32 field, u8 data) { m_descriptors.write_byte(descriptor_address(voice, field), data); }
 
 	u64 current_clock() const;
@@ -360,7 +360,7 @@ private:
 	memory_access<14, 0, 0, ENDIANNESS_LITTLE>::cache m_descriptors;
 	required_address_space m_host_space;
 	memory_passthrough_handler m_descriptor_write_tap;
-	device_delegate<void (bool, bool, u32)> m_bus_request_cb;
+	device_delegate<void (bool, u32)> m_bus_request_cb;
 	devcb_read8 m_sample_read_cb;
 	devcb_write_line m_irq_cb;
 };

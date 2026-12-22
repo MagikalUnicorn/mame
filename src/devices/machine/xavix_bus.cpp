@@ -470,11 +470,11 @@ void xavix_bus_device::sprite_request()
 	schedule_bus();
 }
 
-void xavix_bus_device::sound_request(bool envelope, bool external, u32 address)
+void xavix_bus_device::sound_request(bool envelope, u32 address)
 {
 	u16 const client = envelope ? ENVELOPE : WAVE;
 	assert(!((m_internal_pending | m_external_pending) & client));
-	if (external)
+	if (xavix_bus_timing::external_access(address))
 	{
 		m_sound_address[envelope] = address;
 		m_external_pending |= client;

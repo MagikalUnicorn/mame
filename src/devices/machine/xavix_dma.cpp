@@ -64,9 +64,6 @@ void xavix_dma_device::map(address_map &map)
 
 void xavix_dma_device::device_start()
 {
-	m_bus_request_cb.resolve();
-	m_read_clocks_cb.resolve();
-
 	save_item(NAME(m_src));
 	save_item(NAME(m_dst));
 	save_item(NAME(m_len));
@@ -79,6 +76,10 @@ void xavix_dma_device::device_start()
 	}
 	else
 	{
+		m_bus_request_cb.resolve();
+		if (m_bus_request_cb.isnull())
+			throw emu_fatalerror("%s: Missing SuperXaviX DMA bus request callback", tag());
+
 		save_item(NAME(m_buffer));
 		save_item(NAME(m_buffer_read));
 	}
@@ -86,6 +87,10 @@ void xavix_dma_device::device_start()
 		m_completion_timer = timer_alloc(FUNC(xavix_dma_device::completion_tick), this);
 	if (m_generation == xavix_generation::ORIGINAL)
 	{
+		m_read_clocks_cb.resolve();
+		if (m_read_clocks_cb.isnull())
+			throw emu_fatalerror("%s: Missing original XaviX DMA read timing callback", tag());
+
 		save_item(NAME(m_external_release));
 		save_item(NAME(m_source_latched));
 	}
