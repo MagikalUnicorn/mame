@@ -246,17 +246,17 @@ inline bool superxavix_device::sync_external_bus()
 
 bool superxavix_device::advance_external_bus(u64 cycle)
 {
+	if (m_bus_kind == access_kind::WRITE)
+	{
+		write_banked_data_raw(m_bus_address, m_bus_write_data);
+		if (access_to_be_redone_noclear())
+			return false;
+		m_bus_kind = access_kind::NONE;
+		return true;
+	}
+
 	do
 	{
-		if (m_bus_kind == access_kind::WRITE)
-		{
-			write_banked_data_raw(m_bus_address, m_bus_write_data);
-			if (access_to_be_redone_noclear())
-				return false;
-			m_bus_kind = access_kind::NONE;
-			continue;
-		}
-
 		xavix_bus_timing const timing(m_bus_control);
 		u32 const lanes = timing.lane_mask(m_bus_address);
 		for (u32 lane = 0; lane != 2; ++lane)
@@ -307,17 +307,16 @@ bool superxavix_device::advance_external_bus(u64 cycle)
 		{
 			m_bus_kind = access_kind::NONE;
 			m_bus_remaining = 0;
+			return true;
 		}
-		else
-		{
-			u32 const next = m_bus_address + count;
-			m_bus_cycle += continue_burst(next);
-			m_bus_address = next;
-			m_bus_remaining -= count;
-			m_bus_available = m_bus_cycle + 1;
-			m_bus_lanes = 0;
-		}
-	} while (m_bus_kind != access_kind::NONE && m_bus_cycle <= cycle);
+
+		u32 const next = m_bus_address + count;
+		m_bus_cycle += continue_burst(next);
+		m_bus_address = next;
+		m_bus_remaining -= count;
+		m_bus_available = m_bus_cycle + 1;
+		m_bus_lanes = 0;
+	} while (m_bus_cycle <= cycle);
 	return true;
 }
 

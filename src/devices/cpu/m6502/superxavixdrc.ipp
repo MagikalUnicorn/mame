@@ -26,9 +26,10 @@ struct superxavix_device::drc_impl
 	static constexpr u32 MAX_BYTES = 20;
 
 	// A prefetched branch reads its displacement and the next opcode.
-	// Each RAM access takes two clocks. A taken branch also has three idle clocks.
+	static constexpr u8 RAM_ACCESS_CLOCKS = 2;
 	static constexpr u8 BRANCH_ACCESSES = 2;
-	static constexpr u8 TAKEN_BRANCH_CLOCKS = 2 * BRANCH_ACCESSES + 3;
+	static constexpr u8 TAKEN_BRANCH_IDLE_CLOCKS = 3;
+	static constexpr u8 TAKEN_BRANCH_CLOCKS = RAM_ACCESS_CLOCKS * BRANCH_ACCESSES + TAKEN_BRANCH_IDLE_CLOCKS;
 	static constexpr u8 BRANCH_FLAGS[] = { F_N, F_V, F_C, F_Z };
 
 	struct trace
@@ -131,7 +132,7 @@ struct superxavix_device::drc_impl
 		t.last_pc = pc + t.length - 2;
 		// Only a zero-page load needs a read in addition to the code bytes.
 		t.accesses = t.length + u8(load);
-		t.cycles = 2 * (t.accesses - BRANCH_ACCESSES) + TAKEN_BRANCH_CLOCKS;
+		t.cycles = RAM_ACCESS_CLOCKS * t.accesses + TAKEN_BRANCH_IDLE_CLOCKS;
 		if (!counted)
 			t.source = load ? m_ram + arg : m_ram + pc + 1;
 		switch (opcode)
@@ -616,7 +617,7 @@ struct superxavix_device::drc_impl
 		t.target = steps[count - 1].mode == form::JUMP ? steps[count - 1].arg : next;
 		// A block spans at most two code pages. A jump can prefetch a third.
 		t.read_pages |= page(pc) | page(next - 1) | page(t.target);
-		t.cycles = 2 * t.accesses;
+		t.cycles = RAM_ACCESS_CLOCKS * t.accesses;
 		auto *const entry = m_uml.handle_alloc(util::string_format("sx_ram_%04x_%u", pc, m_compiled).c_str());
 		auto &block = m_uml.begin_block(32 * count + 2);
 		UML_HANDLE(block, *entry);
