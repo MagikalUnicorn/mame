@@ -369,7 +369,7 @@ void xavix_video_device::device_reset()
 	m_sprite_dma_write = 0;
 	m_sprite_dma_timer->adjust(attotime::never);
 	for (auto &regs : m_tilemap_regs)
-		std::fill_n(&regs[0], TILEMAP_REGISTER_COUNT, 0x00);
+		std::ranges::fill(regs, 0x00);
 	std::ranges::fill(m_segment_regs, 0x00);
 	std::ranges::fill(m_text_array, 0x00);
 

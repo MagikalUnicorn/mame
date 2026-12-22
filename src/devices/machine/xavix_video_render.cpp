@@ -524,7 +524,8 @@ u32 xavix_video_device::for_each_tile(int layer, tilemap_geometry const &map, in
 			else
 			{
 				LOGMASKED(LOG_INLINE_HEADER, "[inline] layer=%d entry=%04x position=%d,%d\n",
-						layer, tile, ((tile_column * map.width) + map.scroll_x) & 0xff, ((tile_row * map.height) + map.scroll_y) & 0xff);
+						layer, tile, ((tile_column * map.width) + map.scroll_x) & (TILEMAP_WRAP_WIDTH - 1),
+						(source_line - tile_line) & (TILEMAP_WRAP_HEIGHT - 1));
 
 				if (mode == 0x04)
 				{
