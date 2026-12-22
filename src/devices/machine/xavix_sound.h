@@ -5,6 +5,8 @@
 
 #pragma once
 
+#include "xavix_generation.h"
+
 #include <array>
 #include <iterator>
 #include <span>
@@ -13,7 +15,7 @@
 class xavix_sound_device : public device_t, public device_sound_interface, public device_memory_interface
 {
 public:
-	xavix_sound_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock);
+	xavix_sound_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock, xavix_generation generation = xavix_generation::SUPER_XAVIX);
 
 	template <typename... T> void set_update_callback(T &&... args) { m_update_cb.set(std::forward<T>(args)...); }
 	template <typename... T> void set_clock_callback(T &&... args) { m_clock_cb.set(std::forward<T>(args)...); }
@@ -279,7 +281,7 @@ private:
 	void update_descriptor_tap();
 	void update_irq();
 
-	bool uses_bus_arbitration() const { return !m_bus_request_cb.isnull(); }
+	bool uses_bus_arbitration() const { return m_generation == xavix_generation::SUPER_XAVIX; }
 	auto const &voice_order() const { return m_output_stage.parallel() ? PARALLEL_VOICE_ORDER : MULTIPLEX_VOICE_ORDER; }
 	u16 &voice_register(u32 voice, u32 index);
 	u16 descriptor_address(u32 voice, u32 field) const { return (u16(m_work_page) << 8) | (voice << 4) | field; }
@@ -307,6 +309,7 @@ private:
 	void reschedule_tempo_timers(u8 timer_mask = 0x0f);
 	TIMER_CALLBACK_MEMBER(tempo_timer_tick);
 
+	xavix_generation const m_generation;
 	sound_stream *m_stream;
 	emu_timer *m_tempo_timer[TEMPO_TIMER_COUNT];
 

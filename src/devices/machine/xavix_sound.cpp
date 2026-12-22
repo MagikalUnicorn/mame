@@ -37,10 +37,11 @@
 
 DEFINE_DEVICE_TYPE(XAVIX_SOUND, xavix_sound_device, "xavix_sound", "XaviX Sound")
 
-xavix_sound_device::xavix_sound_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock)
+xavix_sound_device::xavix_sound_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock, xavix_generation generation)
 	: device_t(mconfig, XAVIX_SOUND, tag, owner, clock)
 	, device_sound_interface(mconfig, *this)
 	, device_memory_interface(mconfig, *this)
+	, m_generation(generation)
 	, m_bus_timer(nullptr)
 	, m_update_cb(*this)
 	, m_clock_cb(*this)
@@ -78,9 +79,12 @@ device_memory_interface::space_config_vector xavix_sound_device::memory_space_co
 void xavix_sound_device::device_start()
 {
 	space(AS_PROGRAM).cache(m_descriptors);
-	m_bus_request_cb.resolve();
 	if (uses_bus_arbitration())
 	{
+		m_bus_request_cb.resolve();
+		if (m_bus_request_cb.isnull())
+			throw emu_fatalerror("%s: Missing SuperXaviX sound bus request callback", tag());
+
 		m_bus_timer = timer_alloc(FUNC(xavix_sound_device::request_tick), this);
 		m_update_cb.resolve_safe(0);
 		m_clock_cb.resolve();

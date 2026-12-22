@@ -324,7 +324,7 @@ void xavix_soc_device::configure_common(machine_config &config, xavix_generation
 	XAVIX_DMA(config, m_dma, DERIVED_CLOCK(1, 1), generation);
 	m_dma->irq_callback().set(m_intc, FUNC(xavix_intc_device::irq_w<xavix_intc_device::IRQ_DMA>));
 
-	XAVIX_SOUND(config, m_sound, DERIVED_CLOCK(1, 1));
+	XAVIX_SOUND(config, m_sound, DERIVED_CLOCK(1, 1), generation);
 	m_sound->set_addrmap(AS_PROGRAM, address_map_constructor(
 		[this] (address_map &map) { map(0x0000, 0x3fff).ram().share(m_mainram); },
 		"sound_descriptors"));
