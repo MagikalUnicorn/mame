@@ -179,6 +179,8 @@ private:
 		bool carry = false;
 		u8 mode = ENVELOPE_DIRECT;
 		std::array<u8, OUTPUT_CHANNEL_COUNT> volume{};
+
+		bool needs_read() const { return mode == ENVELOPE_DIRECT || (carry && mode != ENVELOPE_DECAY); }
 	};
 
 	// Bus requests are issued as the slot counts down to zero.

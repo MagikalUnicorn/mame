@@ -576,7 +576,7 @@ void xavix_sound_device::schedule_request(u64 now)
 			bool const latched = m_frame_phase > BEGIN_ENVELOPE_PHASE;
 			if (phase == UPDATE_LEFT_ENVELOPE_PHASE || phase == UPDATE_RIGHT_ENVELOPE_PHASE)
 			{
-				if (latched && m_envelope.mode != ENVELOPE_DIRECT && (!m_envelope.carry || m_envelope.mode == ENVELOPE_DECAY))
+				if (latched && !m_envelope.needs_read())
 					continue;
 			}
 			else if ((phase != WRITE_LEFT_ENVELOPE_ADDRESS_PHASE && phase != FINISH_ENVELOPE_PHASE)
@@ -644,13 +644,12 @@ void xavix_sound_device::internal_update(u64 now)
 			if (m_envelope.mode == ENVELOPE_LOOPING)
 				request_sample(ENVELOPE_WRITE, descriptor, u8(address));
 		}
-		else if (m_envelope.mode == ENVELOPE_DIRECT)
+		else if (m_envelope.needs_read())
 		{
-			request_sample(right ? ENVELOPE_READ_HIGH : ENVELOPE_READ_LOW, descriptor);
-		}
-		else if (m_envelope.carry && m_envelope.mode != ENVELOPE_DECAY)
-		{
-			request_sample(right ? ENVELOPE_READ_HIGH : ENVELOPE_READ_LOW, (u32(voice.envelope_state & 0xff) << 16) | address);
+			u32 const source = m_envelope.mode == ENVELOPE_DIRECT
+				? descriptor
+				: (u32(voice.envelope_state & 0xff) << 16) | address;
+			request_sample(right ? ENVELOPE_READ_HIGH : ENVELOPE_READ_LOW, source);
 		}
 	}
 	schedule_request(now);
@@ -934,14 +933,22 @@ xavix_sound_device::voice_output xavix_sound_device::advance_wave(u32 voice_inde
 	const wave_mode mode = wave_mode(voice.wave_control & 3);
 	const u16 pitch = voice.wave_control & 0xfffc;
 	const u16 old_counter = voice.pitch_counter & 0xfffc;
-	bool carry = old_counter < pitch;
+	const bool carry = old_counter < pitch;
 	voice.pitch_counter = old_counter - pitch;
 
 	const u8 raw = voice.wave_data >> 8;
-	const u8 bank = voice.wave_data;
-	if (mode == WAVE_ONE_SHOT_SAMPLE && raw == SAMPLE_END)
-		carry = false;
+	voice_output result{ .active = true, .gain = u8(voice.envelope_control & 0x0f), .sample = raw };
 
+	// A one-shot sentinel stops between the shared sample and gain latch clocks.
+	if (mode == WAVE_ONE_SHOT_SAMPLE && raw == SAMPLE_END)
+	{
+		result.last_active_clock = 12;
+		voice.active = false;
+		LOGMASKED(LOG_WAVE, "[wave] voice %u one-shot end\n", voice_index);
+		return result;
+	}
+
+	const u8 bank = voice.wave_data;
 	const u16 base = (mode != WAVE_NOISE && raw == SAMPLE_END) ? voice.wave_loop : voice.wave_position;
 	u16 next_position = base + carry;
 	u8 next_raw = raw;
@@ -963,17 +970,6 @@ xavix_sound_device::voice_output xavix_sound_device::advance_wave(u32 voice_inde
 		if (carry)
 			next_raw = uses_bus_arbitration() ? m_wave_latch : m_sample_read_cb((u32(bank) << 16) | base);
 		break;
-	}
-
-	voice_output result{ .active = true, .gain = u8(voice.envelope_control & 0x0f), .sample = raw };
-
-	// A one-shot sentinel stops between the shared sample and gain latch clocks.
-	if (mode == WAVE_ONE_SHOT_SAMPLE && raw == SAMPLE_END)
-	{
-		result.last_active_clock = 12;
-		voice.active = false;
-		LOGMASKED(LOG_WAVE, "[wave] voice %u one-shot end\n", voice_index);
-		return result;
 	}
 
 	voice.wave_position = next_position;
@@ -1147,8 +1143,7 @@ void xavix_sound_device::advance_envelope(u32 voice_index, output_channel channe
 		break;
 	}
 
-	if (!uses_bus_arbitration() && channel == OUTPUT_LEFT
-			&& (envelope.mode == ENVELOPE_DIRECT || (envelope.carry && envelope.mode != ENVELOPE_DECAY)))
+	if (!uses_bus_arbitration() && channel == OUTPUT_LEFT && envelope.needs_read())
 		m_envelope_latch = volume;
 }
 
