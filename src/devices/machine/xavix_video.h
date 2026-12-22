@@ -19,7 +19,7 @@ public:
 	static constexpr u32 NTSC_LINE_CLOCKS = 2730;
 	static constexpr u32 PAL_LINE_CLOCKS = 2724;
 	static constexpr u32 NTSC_FIELD_HALF_LINES = 526;
-	static constexpr u32 PAL_FIELD_HALF_LINES = 625;
+	static constexpr u32 PAL_FIELD_HALF_LINES = 628;
 	static constexpr int PICTURE_PIXEL_CLOCKS = 8;
 
 	// TODO: Confirm PAL-M and PAL-N selection and status encoding on applicable hardware.

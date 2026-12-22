@@ -97,6 +97,7 @@ protected:
 	virtual void machine_start() override ATTR_COLD;
 
 	u32 peripheral_clock() const { return m_soc->clock() / 2; }
+	void configure_pal() ATTR_COLD;
 	void configure_microphone(machine_config &config) ATTR_COLD;
 	virtual void configure_board(machine_config &config) ATTR_COLD;
 	void configure_power_hold(machine_config &config) ATTR_COLD;

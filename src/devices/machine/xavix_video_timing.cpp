@@ -9,8 +9,8 @@
 
     TODO:
     - Align partial updates with the retained picture counters.
-    - Confirm XaviX2000 NTSC and original XaviX PAL field periods, output
-      phase and PAL-M/PAL-N selection/status encoding.
+    - Confirm XaviX2000 NTSC field timing, the fixed PAL output phase
+      and PAL-M/PAL-N selection/status encoding.
 
 ***************************************************************************/
 
@@ -95,10 +95,6 @@ TIMER_CALLBACK_MEMBER(xavix_video_device::raster_vblank)
 		configure_raster(screen().width(), screen().height(), m_raster_visible, screen().frame_period());
 		// A full-height field has coincident electrical blanking edges.
 		m_vblank_end_timer->adjust(m_raster_visible.top() ? screen().time_until_pos(m_raster_visible.top()) : attotime::zero, 0);
-
-		// TODO: Measure the picture NMI position on fixed-timing PAL systems.
-		if (!m_picture_nmi_timer)
-			raise_vblank_nmi();
 	}
 	m_vblank_cb(param);
 }
@@ -221,7 +217,8 @@ void superxavix_video_device::apply_video_timing()
 auto xavix_video_device::counter_parameters() const -> counter_config
 {
 	bool const pal = m_video_standard == video_standard::PAL;
-	// Assume XaviX2000 shares the 263-line NTSC field measured on original XaviX.
+	// Original XaviX has 263 lines per NTSC field and 314 per PAL field.
+	// Assume XaviX2000 uses the same fixed timing.
 	u16 const period = (pal ? PAL_LINE_CLOCKS : NTSC_LINE_CLOCKS) - 1;
 	return { period, u16((pal ? PAL_FIELD_HALF_LINES : NTSC_FIELD_HALF_LINES) - 1), u16(0x0800 | (period / 2)), 3,
 			u16((pal ? -586 : -574) & 0x0fff), u16((pal ? -41 : -13) & 0x01ff) };

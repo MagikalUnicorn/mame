@@ -206,6 +206,11 @@ void xavix_state::xavix_nv_4mb(machine_config &config)
 void xavix_state::xavixp(machine_config &config)
 {
 	xavix(config);
+	configure_pal();
+}
+
+void xavix_state::configure_pal()
+{
 	m_soc->set_video_standard(video_standard::PAL);
 	m_soc->set_clock(PAL_MASTER_CLOCK);
 	m_screen->set_raw(m_soc->clock() / xavix_video_device::PICTURE_PIXEL_CLOCKS,
@@ -2507,6 +2512,12 @@ void xavix_ekara_state::xavix_ekara(machine_config &config)
 	m_has_segment_display = true;
 	configure_power_hold(config);
 	config.set_default_layout(layout_ekara);
+}
+
+void xavix_ekara_state::xavixp_ekara(machine_config &config)
+{
+	xavix_ekara(config);
+	configure_pal();
 }
 
 void xavix_ekara_state::xavix_isinger(machine_config &config)
@@ -5609,7 +5620,7 @@ CONS( 2001,  bistro,    0,        0, xavix_bistro,        bistro,    xavix_bistr
 CONS( 2000,  ekara,     0,        0, xavix_ekara,         ekara,     xavix_ekara_state,            empty_init,  "Takara / SSD Company Ltd. / Hasbro", "e-kara (US?, NTSC, set 1)", 0 ) // shows "Please insert a cartridge before turn it on" without cart
 CONS( 2000,  ekaraa,    ekara,    0, xavix_ekara,         ekara,     xavix_ekara_state,            empty_init,  "Takara / SSD Company Ltd. / Hasbro", "e-kara (US?, NTSC, set 2)", 0 ) // shows "Please insert a cartridge before turning on e-kara" without cart
 CONS( 2000,  ekaraj,    ekara,    0, xavix_ekara,         ekara,     xavix_ekara_state,            empty_init,  "Takara / SSD Company Ltd.", "e-kara (Japan)", 0 ) // shows Japanese message without cart
-CONS( 2002,  ekarag,    ekara,    0, xavix_ekara,         ekara,     xavix_ekara_state,            empty_init,  "Takara / SSD Company Ltd.", "e-kara (Europe, includes 3 songs)", 0 ) // found in Germany and UK, could just be a Europe-wide model, NOT a headset model, but still has 3 songs.
+CONS( 2002,  ekarag,    ekara,    0, xavixp_ekara,        ekara,     xavix_ekara_state,            empty_init,  "Takara / SSD Company Ltd.", "e-kara (Europe, includes 3 songs)", 0 ) // found in Germany and UK, could just be a Europe-wide model, NOT a headset model, but still has 3 songs.
 CONS( 2002,  ekaras,    ekara,    0, xavix_ekara,         ekara,     xavix_ekara_state,            empty_init,  "Takara / SSD Company Ltd. / newgent", "e-kara (Spain, includes 3 songs)", 0 )
 // the Korean i-singer release from Sonokong has a unique bios and different data resources, meaning carts are not fully compatible between it and e-kara
 CONS( 2000,  isinger,   ekara,    0, xavix_isinger,       ekara,     xavix_ekara_state,            empty_init,  "Sonokong / SSD Company Ltd. / D-Gate", "i-Singer (Korea)", 0 )
