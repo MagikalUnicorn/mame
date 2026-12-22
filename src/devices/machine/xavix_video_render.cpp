@@ -424,8 +424,23 @@ u64 xavix_video_device::decode_inline_header(tile_data &tile) const
 	return commands;
 }
 
+auto xavix_video_device::tilemap_layout(int layer) const -> tilemap_geometry
+{
+	u8 const *const regs = m_tilemap_regs[layer];
+	int const width = 8 << BIT(regs[TILEMAP_FORMAT], 4);
+	int const height = 8 << BIT(regs[TILEMAP_FORMAT], 5);
+	int const scroll_x = regs[TILEMAP_SCROLL_X];
+	return { width, height, scroll_x, regs[TILEMAP_SCROLL_Y], TILEMAP_WRAP_WIDTH / width, -scroll_x & (width - 1) };
+}
+
+int xavix_video_device::tilemap_geometry::fetch_end(int x) const
+{
+	// A partial first tile takes a full slot and the last slot ends at the picture edge.
+	return std::min((x + phase) | (width - 1), TILEMAP_WRAP_WIDTH - 1);
+}
+
 template <typename Visitor>
-u32 xavix_video_device::for_each_tile(int layer, int first, int last, Visitor &&visit) const
+u32 xavix_video_device::for_each_tile(int layer, tilemap_geometry const &map, int first, int last, Visitor &&visit) const
 {
 	u8 const *const regs = m_tilemap_regs[layer];
 	// Bit 7 gates the entire layer.
@@ -441,28 +456,23 @@ u32 xavix_video_device::for_each_tile(int layer, int first, int last, Visitor &&
 	tile_data const defaults{
 		.address = 0,
 		.bpp = ((format & 0x0e) >> 1) + 1,
-		.width = 8 << BIT(format, 4),
-		.height = 8 << BIT(format, 5),
+		.width = map.width,
+		.height = map.height,
 		.palette = regs[TILEMAP_PALETTE_PRIORITY] >> 4,
 		.priority = regs[TILEMAP_PALETTE_PRIORITY] & 0x0f,
 		.layout = decode_pixel_layout(BIT(format, 6, 2))
 	};
-	int const map_columns = TILEMAP_WRAP_WIDTH / defaults.width;
-
-	int const scroll_x = regs[TILEMAP_SCROLL_X];
-	int const scroll_y = regs[TILEMAP_SCROLL_Y];
 	int const yoffset = picture_offset().second;
 	LOGMASKED(LOG_TILEMAP, "[tilemap] layer=%d pages=%02x/%02x/%02x format=%02x scroll=%02x,%02x palette=%02x control=%02x\n",
 			layer, regs[TILEMAP_PLANE_LOW], regs[TILEMAP_PLANE_MIDDLE], regs[TILEMAP_PLANE_HIGH], format,
-			regs[TILEMAP_SCROLL_X], regs[TILEMAP_SCROLL_Y], regs[TILEMAP_PALETTE_PRIORITY], regs[TILEMAP_CTRL]);
+			map.scroll_x, map.scroll_y, regs[TILEMAP_PALETTE_PRIORITY], regs[TILEMAP_CTRL]);
 
 	u32 plane_reads = 0;
 	for (int line = first; line <= last; ++line)
 	{
 		int const source_line = (line + yoffset) & 0x01ff;
-		int const source_y = (source_line + scroll_y) & (TILEMAP_WRAP_HEIGHT - 1);
-		int const tile_row = source_y / defaults.height;
-		int const tile_line = source_y & (defaults.height - 1);
+		int const tile_row = map.row(source_line);
+		int const tile_line = (source_line + map.scroll_y) & (map.height - 1);
 		// No new tile row is fetched at picture Y240 or below, but a scrolled tile
 		// fetched above the boundary can finish.  Test its top before scroll wrapping.
 		if (source_line - tile_line >= PICTURE_END_ROW)
@@ -470,14 +480,12 @@ u32 xavix_video_device::for_each_tile(int layer, int first, int last, Visitor &&
 
 		// rad_mtrk test mode points the tile planes at the fixed text-array window
 		// supplied by the memory map rather than ordinary RAM.
-		for (int tile_column = 0; tile_column < map_columns; tile_column++)
+		for (int tile_column = 0; tile_column < map.columns; tile_column++)
 		{
-			int const tile_index = (tile_row * map_columns) + tile_column;
-			auto const read_plane = [this, tile_index, &plane_reads] (u8 page)
+			auto const read_plane = [this, &map, tile_row, tile_column, &plane_reads] (u8 page)
 			{
 				++plane_reads;
-				offs_t const address = ((u16(page) << 8) + tile_index) & 0x7fff;
-				return m_video_read_cb(address);
+				return m_video_read_cb(map.address(page, tile_row, tile_column));
 			};
 
 			u32 tile = read_plane(regs[TILEMAP_PLANE_LOW]);
@@ -516,7 +524,7 @@ u32 xavix_video_device::for_each_tile(int layer, int first, int last, Visitor &&
 			else
 			{
 				LOGMASKED(LOG_INLINE_HEADER, "[inline] layer=%d entry=%04x position=%d,%d\n",
-						layer, tile, ((tile_column * data.width) + scroll_x) & 0xff, ((tile_row * data.height) + scroll_y) & 0xff);
+						layer, tile, ((tile_column * map.width) + map.scroll_x) & 0xff, ((tile_row * map.height) + map.scroll_y) & 0xff);
 
 				if (mode == 0x04)
 				{
@@ -532,24 +540,28 @@ u32 xavix_video_device::for_each_tile(int layer, int first, int last, Visitor &&
 				}
 			}
 
-			visit(data, (tile_column * data.width) + scroll_x, line, tile_line, use_inline_header);
+			visit(data, (tile_column * map.width) + map.scroll_x, line, tile_line, use_inline_header);
 		}
 	}
 	return plane_reads;
 }
 
-void xavix_video_device::draw_tilemap(const rectangle &cliprect, int layer)
+void xavix_video_device::draw_tilemaps(const rectangle &cliprect)
 {
 	int const xoffset = picture_offset().first;
-	bool const second_map = layer && (type() == XAVIX_VIDEO);
-	for_each_tile(layer, cliprect.top(), cliprect.bottom(), [this, &cliprect, xoffset, second_map] (tile_data &tile, int x, int y, int line, bool header)
+	tilemap_pair const maps{ tilemap_layout(0), tilemap_layout(1) };
+	for (int layer = 0; layer < 2; ++layer)
 	{
-		if (header)
-			decode_inline_header(tile);
-		draw_tile_line(cliprect, tile, x, y, line, xoffset, second_map);
-		// Tilemap X positions wrap at 256 pixels.
-		draw_tile_line(cliprect, tile, x - TILEMAP_WRAP_WIDTH, y, line, xoffset, second_map);
-	});
+		auto const *const ties = (layer && (type() == XAVIX_VIDEO)) ? &maps : nullptr;
+		for_each_tile(layer, maps[layer], cliprect.top(), cliprect.bottom(), [this, &cliprect, xoffset, ties] (tile_data &tile, int x, int y, int line, bool header)
+		{
+			if (header)
+				decode_inline_header(tile);
+			draw_tile_line(cliprect, tile, x, y, line, xoffset, ties);
+			// Tilemap X positions wrap at 256 pixels.
+			draw_tile_line(cliprect, tile, x - TILEMAP_WRAP_WIDTH, y, line, xoffset, ties);
+		});
+	}
 }
 
 //-------------------------------------------------
@@ -838,17 +850,20 @@ u32 xavix_video_device::tile_data::external_bytes(int line, int x, bool wrap, u6
 }
 
 template <typename Visitor>
-std::array<u32, 2> xavix_video_device::scanline_graphics(int line, Visitor &&visit) const
+auto xavix_video_device::scanline_graphics(int line, Visitor &&visit) const -> tilemap_reads
 {
 	int const y = line + picture_offset().second;
 	if ((y < PICTURE_FIRST_ROW) || (y >= PICTURE_END_ROW))
 		return {};
 
 	// Count the same rows on skipped fields without drawing the picture.
-	std::array<u32, 2> maps;
+	tilemap_reads maps;
 	for (int layer = 0; layer < 2; ++layer)
 	{
-		maps[layer] = for_each_tile(layer, line, line, [this, &visit] (tile_data &tile, int x, int, int row, bool header)
+		// The two maps fetch together on columns where both need a new tile.
+		auto const map = tilemap_layout(layer);
+		u32 &reads = map.width == 16 ? maps.wide : maps.narrow;
+		reads += for_each_tile(layer, map, line, line, [this, &visit] (tile_data &tile, int x, int, int row, bool header)
 		{
 			u64 const commands = (header && type() == XAVIX_VIDEO) ? decode_inline_header(tile) : 0;
 			visit(tile, x, row, false, commands);
@@ -895,16 +910,8 @@ auto xavix_video_device::scanline_fetches(int ahead) const -> fetch_demand
 			++result.tile_rows;
 		}
 	});
-	// Separate map reads by horizontal tile spacing. The two layers
-	// fetch together on columns where they both need a new tile.
-	for (int layer = 0; layer < 2; ++layer)
-	{
-		u8 const *const regs = m_tilemap_regs[layer];
-		if (BIT(regs[TILEMAP_FORMAT], 4))
-			result.map_reads_16 += maps[layer];
-		else
-			result.map_reads_8 += maps[layer];
-	}
+	result.map_reads_8 = maps.narrow;
+	result.map_reads_16 = maps.wide;
 	return result;
 }
 
@@ -931,7 +938,7 @@ auto superxavix_video_device::display_reads() -> display_demand
 		u32 const address = tile.row_address(row);
 		count(address, tile.width * tile.bpp / 8, xavix_bus_timing::external_access(address));
 	});
-	result.internal += maps[0] + maps[1];
+	result.internal += maps.narrow + maps.wide;
 
 	if (BIT(m_bitmap_params[BITMAP_CTRL], 0))
 	{
@@ -947,7 +954,7 @@ auto superxavix_video_device::display_reads() -> display_demand
 	return result;
 }
 
-void xavix_video_device::draw_tile_line(const rectangle &cliprect, const tile_data &tile, int xpos, int ypos, int line, int xoffset, bool second_map)
+void xavix_video_device::draw_tile_line(const rectangle &cliprect, const tile_data &tile, int xpos, int ypos, int line, int xoffset, tilemap_pair const *ties)
 {
 	// The backdrop hides priority-zero tiles and sprites on original XaviX.
 	if (!tile.priority && (type() == XAVIX_VIDEO))
@@ -984,18 +991,12 @@ void xavix_video_device::draw_tile_line(const rectangle &cliprect, const tile_da
 		{
 			if (tile.priority < priority_line[destination])
 				continue;
-			if (second_map && (tile.priority == priority_line[destination]))
+			if (ties && (tile.priority == priority_line[destination]))
 			{
-				// On original XaviX the earlier tile fetch wins a tie, with
-				// map 1 first for simultaneous fetches. A partial first tile
-				// takes a full slot and the last slot ends at the picture edge.
-				auto const fetch_end = [x = destination + xoffset] (const u8 *regs)
-				{
-					int const mask = (8 << BIT(regs[TILEMAP_FORMAT], 4)) - 1;
-					int const phase = -regs[TILEMAP_SCROLL_X] & mask;
-					return std::min((x + phase) | mask, TILEMAP_WRAP_WIDTH - 1);
-				};
-				if (fetch_end(m_tilemap_regs[0]) <= fetch_end(m_tilemap_regs[1]))
+				// On original XaviX the earlier fetch wins. Simultaneous fetches keep the first layer.
+				auto const &maps = *ties;
+				int const picture_x = destination + xoffset;
+				if (maps[0].fetch_end(picture_x) <= maps[1].fetch_end(picture_x))
 					continue;
 			}
 			pen_line[destination] = pen;
@@ -1018,8 +1019,7 @@ void xavix_video_device::draw_picture(screen_device &screen, const rectangle &cl
 	rectangle const picture_clip = cliprect & rectangle(-xoffset, TILEMAP_WRAP_WIDTH * m_video_hres_scale - 1 - xoffset, cliprect.top(), cliprect.bottom());
 	if (!picture_clip.empty())
 	{
-		draw_tilemap(picture_clip, 0);
-		draw_tilemap(picture_clip, 1);
+		draw_tilemaps(picture_clip);
 		draw_sprites(picture_clip);
 	}
 	mix_bitmap_layer(screen, cliprect);

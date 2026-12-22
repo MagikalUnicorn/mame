@@ -221,6 +221,12 @@ protected:
 		int pixel_width;
 	};
 
+	struct tilemap_reads
+	{
+		u32 narrow = 0;
+		u32 wide = 0;
+	};
+
 	struct tile_data
 	{
 		offs_t address;
@@ -288,7 +294,7 @@ protected:
 	// Y is stored in one's-complement form.
 	int sprite_centre_y(int i) const { return s8(m_spriteram[SPRITE_Y + i] ^ 0xff) + 129; }
 	sprite_data decode_sprite(int i) const;
-	template <typename Visitor> std::array<u32, 2> scanline_graphics(int line, Visitor &&visit) const;
+	template <typename Visitor> tilemap_reads scanline_graphics(int line, Visitor &&visit) const;
 	void decode_graphics(memory_region *extra_region = nullptr) ATTR_COLD;
 	virtual void mix_bitmap_layer(screen_device &screen, const rectangle &cliprect) { }
 	virtual u8 video_status_r();
@@ -370,6 +376,22 @@ private:
 			{ 0x7f, 0x7f, 0x7f, 0xfe, 0xff, 0xff, 0xff, 0x9f };
 	static const std::array<std::array<double, 2>, 48> HUE_IQ;
 
+	struct tilemap_geometry
+	{
+		int width;
+		int height;
+		int scroll_x;
+		int scroll_y;
+		int columns;
+		int phase;
+
+		int column(int x) const { return ((x - scroll_x) & (TILEMAP_WRAP_WIDTH - 1)) / width; }
+		int row(int y) const { return ((y + scroll_y) & (TILEMAP_WRAP_HEIGHT - 1)) / height; }
+		offs_t address(u8 page, int tile_row, int tile_column) const { return ((page << 8) + tile_row * columns + tile_column) & 0x7fff; }
+		int fetch_end(int x) const;
+	};
+	using tilemap_pair = std::array<tilemap_geometry, 2>;
+
 	template <palette_plane Plane> void graphics_palram_w(offs_t offset, u8 data);
 	void drive_bus(u8 data);
 	u8 video_bus_r();
@@ -414,12 +436,13 @@ private:
 	TIMER_CALLBACK_MEMBER(fixed_picture_nmi);
 	std::pair<int, int> fixed_raster_offset(int delay_clocks) const;
 	void pixel_decoder_ctrl_w(u8 data);
-	template <typename Visitor> u32 for_each_tile(int layer, int first, int last, Visitor &&visit) const;
-	void draw_tilemap(const rectangle &cliprect, int layer);
+	tilemap_geometry tilemap_layout(int layer) const;
+	template <typename Visitor> u32 for_each_tile(int layer, tilemap_geometry const &map, int first, int last, Visitor &&visit) const;
+	void draw_tilemaps(const rectangle &cliprect);
 	u64 decode_inline_header(tile_data &tile) const;
 	u64 decode_sprite_header(tile_data &tile) const;
 	void draw_sprites(const rectangle &cliprect);
-	void draw_tile_line(const rectangle &cliprect, const tile_data &tile, int xpos, int ypos, int line, int xoffset, bool second_map = false);
+	void draw_tile_line(const rectangle &cliprect, const tile_data &tile, int xpos, int ypos, int line, int xoffset, tilemap_pair const *ties = nullptr);
 
 	required_memory_region m_gfx_region;
 	std::array<u8, 2> m_tilemap_bank;
