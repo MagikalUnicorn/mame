@@ -154,6 +154,7 @@ private:
 		bool parameters_pending = false;
 
 		void advance_command();
+		bool needs_parameter_read(u32 phase) const;
 		bool needs_wave_read() const;
 	};
 
@@ -178,8 +179,18 @@ private:
 		std::array<u8, OUTPUT_CHANNEL_COUNT> volume{};
 	};
 
+	// Bus requests are issued as the slot counts down to zero.
+	enum request_clock : u8
+	{
+		SCAN_END_CLOCK = 0,
+		ENVELOPE_CLOCK = 1,
+		WAVE_CLOCK = 9,
+		PARAMETER_CLOCK = 13
+	};
+
 	enum request_type : u8
 	{
+		NO_REQUEST,
 		WAVE_READ,
 		ENVELOPE_READ_LOW,
 		ENVELOPE_READ_HIGH,
@@ -231,11 +242,17 @@ private:
 		static constexpr s64 CLIP_MIN_X2 = -((1'650'000LL - 400'000) * 3'000 / (255 * 255));
 		static constexpr s64 CLIP_MAX_X2 = (2'600'000LL - 1'650'000) * 3'000 / (255 * 255);
 		static constexpr s32 GAIN[8] = { 2, 4, 8, 12, 16, 20, 20, 20 };
+		static constexpr int SAMPLE_LATCH_CLOCK = 13;
+		static constexpr int GAIN_LATCH_CLOCK = 9;
+		static constexpr int VOLUME_CLOCK = 3;
 
 		stereo_output contribution(const output_lane &target) const;
 		void update_mix(output_mix &mix, u32 voice, bool identical) const;
 		void amplify(output_mix &mix) const;
 
+		int gain_clock;
+		int sample_clock;
+		int blank_clock;
 		std::array<int, 6> latch_clocks;
 		u8 latch_count;
 	};
@@ -263,6 +280,7 @@ private:
 	void update_irq();
 
 	bool uses_bus_arbitration() const { return !m_bus_request_cb.isnull(); }
+	auto const &voice_order() const { return m_output_stage.parallel() ? PARALLEL_VOICE_ORDER : MULTIPLEX_VOICE_ORDER; }
 	u16 &voice_register(u32 voice, u32 index);
 	u16 descriptor_address(u32 voice, u32 field) const { return (u16(m_work_page) << 8) | (voice << 4) | field; }
 	u8 descriptor_byte_r(u32 voice, u32 field) { return m_descriptors.read_byte(descriptor_address(voice, field)); }
@@ -271,7 +289,7 @@ private:
 
 	u64 current_clock() const;
 	void advance_bus(u64 now);
-	void schedule_read(u64 when, s32 phase);
+	void schedule_read(u64 when, request_clock count);
 	void schedule_request(u64 now);
 	void check_wave_read(u32 voice);
 	TIMER_CALLBACK_MEMBER(request_tick);
@@ -297,13 +315,11 @@ private:
 	device_delegate<u64 (device_t const &)> m_clock_cb;
 	u64 m_update_order;
 	u64 m_next_request;
-	s32 m_request_phase;
+	u8 m_request_clock;
 	u32 m_wave_address;
 	u32 m_envelope_address;
 	bool m_wave_pending;
-	bool m_envelope_pending;
-	bool m_envelope_write;
-	bool m_envelope_high;
+	u8 m_envelope_request;
 	u8 m_envelope_data;
 	u8 m_wave_latch;
 	u8 m_wave_target;
