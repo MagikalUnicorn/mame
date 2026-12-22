@@ -208,7 +208,7 @@ void xavix_bus_device::device_reset()
 	m_sprite_dma_slots = 0;
 	m_sprite_dma_requested = false;
 	screen_device &screen = m_video->screen();
-	m_line_clocks = xavix_soc_device::rounded_master_clocks(*this, screen.scan_period());
+	m_line_clocks = xavix_soc_device_base::rounded_master_clocks(*this, screen.scan_period());
 	m_external_idle = m_line_clocks;
 	m_scanline_timer->adjust(screen.time_until_pos((screen.vpos() + 1) % screen.height()), 0, screen.scan_period());
 	m_dma->external_release_w(0);
@@ -222,7 +222,7 @@ void xavix_bus_device::external_arbiter_ctrl_w(u8 data)
 
 u64 xavix_bus_device::current_clock() const
 {
-	return xavix_soc_device::rounded_master_clocks(*this, machine().time());
+	return xavix_soc_device_base::rounded_master_clocks(*this, machine().time());
 }
 
 //-------------------------------------------------

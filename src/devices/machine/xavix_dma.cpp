@@ -286,7 +286,7 @@ std::optional<xavix_dma_device::transfer> xavix_dma_device::pending_transfer() c
 		return std::nullopt;
 
 	// Round the time to the next source read or destination write to the nearest master clock.
-	int const clocks = xavix_soc_device::rounded_master_clocks(*this, m_transfer_timer->remaining());
+	int const clocks = xavix_soc_device_base::rounded_master_clocks(*this, m_transfer_timer->remaining());
 	return transfer{ source_address(), clocks, bool(m_transfer_timer->param()) };
 }
 

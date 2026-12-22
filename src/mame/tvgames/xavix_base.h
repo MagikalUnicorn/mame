@@ -146,7 +146,7 @@ protected:
 	required_ioport m_in0;
 	required_ioport m_in1;
 	optional_ioport m_power;
-	required_device<xavix_soc_device> m_soc;
+	required_device<xavix_soc_device_base> m_soc;
 	optional_device<nvram_device> m_nvram;
 	required_device<screen_device> m_screen;
 	required_region_ptr<u8> m_rom;

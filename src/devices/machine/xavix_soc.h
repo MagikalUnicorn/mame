@@ -21,7 +21,7 @@
 
 class superxavix_bus_device;
 class xavix_bus_device;
-class xavix_bus_device_base;
+class xavix2000_bus_device;
 class xavix_device;
 class xavix_dma_device;
 class xavix_intc_device;
@@ -29,11 +29,9 @@ class xavix_math_device;
 class xavix_sound_device;
 class xavix_timer_device;
 
-class xavix_soc_device : public device_t, public device_mixer_interface
+class xavix_soc_device_base : public device_t, public device_mixer_interface
 {
 public:
-	xavix_soc_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock);
-
 	// Rounding avoids losing a divider edge when an interval spans a whole second.
 	static u64 rounded_master_clocks(device_t const &source, attotime duration)
 	{
@@ -51,10 +49,10 @@ public:
 	void set_video_standard(xavix_video_device::video_standard standard) { m_video.lookup()->set_video_standard(standard); }
 	void set_data_address_mask(u32 mask) ATTR_COLD;
 	u8 external_select_bit() const;
-	u8 external_bus_data();
+	virtual u8 external_bus_data();
 	template <typename... T> void set_external_code_read_callback(T &&... args) { m_external_code_read_cb.set(std::forward<T>(args)...); }
 	template <typename... T> void set_external_data_read_callback(T &&... args) { m_external_data_read_cb.set(std::forward<T>(args)...); }
-	void use_mapped_code() { m_external_code_read_cb.set(*this, FUNC(xavix_soc_device::external_r)); }
+	void use_mapped_code() { m_external_code_read_cb.set(*this, FUNC(xavix_soc_device_base::external_r)); }
 
 	template <u32 Port> auto io_input_callback() { return m_io.lookup()->input_callback<Port>(); }
 	template <u32 Port> auto io_output_callback() { return m_io.lookup()->output_callback<Port>(); }
@@ -86,22 +84,22 @@ public:
 	u32 screen_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect);
 
 protected:
-	xavix_soc_device(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, u32 clock);
+	xavix_soc_device_base(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, u32 clock);
 
 	// device_t implementation
-	virtual void device_add_mconfig(machine_config &config) override ATTR_COLD;
+	virtual void device_add_mconfig(machine_config &config) override ATTR_COLD = 0;
 	virtual void device_start() override ATTR_COLD;
 	virtual void device_reset() override ATTR_COLD;
 
 	void legacy_program_map(address_map &map) ATTR_COLD;
 	void program_map(address_map &map) ATTR_COLD;
-	void xavix_lowbus_map(address_map &map) ATTR_COLD;
+	void common_lowbus_map(address_map &map) ATTR_COLD;
 	u8 read_external_data(offs_t address) { return m_external_data_read_cb(address); }
 	u8 external_access_clocks(offs_t address);
+	u8 ram_access_ctrl_r();
 	void configure_common(machine_config &config, xavix_generation generation) ATTR_COLD;
 	virtual void configure_io(machine_config &config) ATTR_COLD;
 
-	required_device<xavix_bus_device_base> m_bus;
 	required_device<xavix_device> m_maincpu;
 	required_device<xavix_intc_device> m_intc;
 	required_device<xavix_io_device> m_io;
@@ -123,23 +121,16 @@ private:
 	u8 legacy_code_r(offs_t address);
 	void program_ram_w(offs_t offset, u8 data);
 	void check_program_ram();
-	xavix_bus_device &original_bus() const;
-	u8 sample_external_data(u8 clocks, u8 data);
-	u8 dma_source_r(offs_t address);
 	u8 read_low_bus_bypass(u32 address);
 	TIMER_CALLBACK_MEMBER(reset_changed);
 	u8 lightgun_r(offs_t offset);
 	u8 lightgun2_r(offs_t offset);
 	u8 rom_access_ctrl_r();
 	void rom_access_ctrl_w(u8 data);
-	u8 ram_access_ctrl_r();
 	void ram_access_ctrl_w(u8 data);
 	u8 external_map_ctrl_r();
 	void external_map_ctrl_w(u8 data);
 	void refresh_external_bus_ctrl();
-	u8 sound_data_r(offs_t address);
-	u8 cpu_bus_read(u32 address, u8 &data);
-	u8 cpu_bus_write(u32 address, u8 data, bool wait);
 	u8 sleep_ctrl_r();
 	void sleep_ctrl_w(u8 data);
 	u8 power_status_r();
@@ -167,9 +158,6 @@ private:
 	device_t *m_external_map_device;
 	address_map_constructor m_external_map;
 
-	bool m_reading_sound;
-	u8 m_external_data;
-	u8 m_cpu_data;
 	u8 m_rom_access_ctrl;
 	u8 m_ram_access_ctrl;
 	u8 m_external_map_ctrl;
@@ -182,14 +170,48 @@ private:
 	emu_timer *m_watchdog_timer;
 };
 
-class xavix2000_soc_device : public xavix_soc_device
+template <typename Bus>
+class xavix_soc_bus_device_base : public xavix_soc_device_base
+{
+protected:
+	xavix_soc_bus_device_base(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, u32 clock);
+
+	void xavix_lowbus_map(address_map &map) ATTR_COLD;
+
+	required_device<Bus> m_bus;
+};
+
+class xavix_soc_device : public xavix_soc_bus_device_base<xavix_bus_device>
+{
+public:
+	xavix_soc_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock);
+
+	virtual u8 external_bus_data() override;
+
+protected:
+	// device_t implementation
+	virtual void device_add_mconfig(machine_config &config) override ATTR_COLD;
+	virtual void device_start() override ATTR_COLD;
+	virtual void device_reset() override ATTR_COLD;
+
+private:
+	u8 sample_external_data(u8 clocks, u8 data);
+	u8 dma_source_r(offs_t address);
+	u8 sound_data_r(offs_t address);
+	u8 cpu_bus_read(u32 address, u8 &data);
+	u8 cpu_bus_write(u32 address, u8 data, bool wait);
+
+	bool m_reading_sound;
+	u8 m_external_data;
+	u8 m_cpu_data;
+};
+
+class xavix2000_soc_device : public xavix_soc_bus_device_base<xavix2000_bus_device>
 {
 public:
 	xavix2000_soc_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock);
 
 protected:
-	xavix2000_soc_device(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, u32 clock);
-
 	// device_t implementation
 	virtual void device_add_mconfig(machine_config &config) override ATTR_COLD;
 
@@ -197,7 +219,7 @@ private:
 	u8 cpu_bus_read(u32 address, u8 &data);
 };
 
-class superxavix_soc_device : public xavix2000_soc_device
+class superxavix_soc_device : public xavix_soc_bus_device_base<superxavix_bus_device>
 {
 public:
 	superxavix_soc_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock);
@@ -233,7 +255,6 @@ private:
 		peripheral source;
 	};
 
-	superxavix_bus_device &super_bus() const;
 	u64 peripheral_clock(device_t const &source) const;
 	u64 shared_clock() const;
 	pending_update next_update() const;

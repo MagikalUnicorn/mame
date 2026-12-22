@@ -140,7 +140,7 @@ void xavix_state::configure_board(machine_config &config)
 			NTSC_RASTER_WIDTH, NTSC_HBLANK_END, NTSC_RASTER_WIDTH, NTSC_RASTER_HEIGHT, NTSC_VBLANK_END, NTSC_RASTER_HEIGHT);
 	m_screen->set_refresh(attotime::from_ticks(
 			u64(NTSC_LINE_CLOCKS) * xavix_video_device::NTSC_FIELD_HALF_LINES, m_soc->clock() * 2));
-	m_screen->set_screen_update(m_soc, FUNC(xavix_soc_device::screen_update));
+	m_screen->set_screen_update(m_soc, FUNC(xavix_soc_device_base::screen_update));
 
 	m_soc->add_route(0, "speaker", 1.0, 0);
 	m_soc->add_route(1, "speaker", 1.0, 1);
@@ -529,7 +529,7 @@ void xavix_i2c_cart_state::io1_output_w(u8 data, u8 direction)
 void xavix_state::configure_ir(machine_config &config, required_device<xavix_ir_motion_device> &controllers, const xavix_ir_motion_device::controller_config &controller)
 {
 	XAVIX_IR_MOTION(config, controllers, peripheral_clock()).set_controller(controller);
-	controllers->set_event_callback(m_soc, FUNC(xavix_soc_device::trigger_io_event<0>));
+	controllers->set_event_callback(m_soc, FUNC(xavix_soc_device_base::trigger_io_event<0>));
 	m_soc->raster_vblank_callback().append(controllers, FUNC(xavix_ir_motion_device::vblank_w));
 }
 
@@ -1248,14 +1248,14 @@ void xavix_lightgun_state<Base, Players, Player1Event, Player2Event>::configure_
 	{
 		xavix_lightgun_device &gun(XAVIX_LIGHTGUN(config, m_gun[player], m_gun_model, player != 0));
 		gun.set_screen(this->m_screen);
-		gun.set_video_callback(this->m_soc, FUNC(xavix_soc_device::screen_update));
+		gun.set_video_callback(this->m_soc, FUNC(xavix_soc_device_base::screen_update));
 		this->m_soc->raster_vblank_callback().append(gun, FUNC(xavix_lightgun_device::vblank_w));
 		gun.set_event_callback(this->m_soc, event, event_name);
 	};
 
-	configure_gun(0, FUNC(xavix_soc_device::trigger_io_event<Player1Event>));
+	configure_gun(0, FUNC(xavix_soc_device_base::trigger_io_event<Player1Event>));
 	if constexpr (Players == 2)
-		configure_gun(1, FUNC(xavix_soc_device::trigger_io_event<Player2Event>));
+		configure_gun(1, FUNC(xavix_soc_device_base::trigger_io_event<Player2Event>));
 }
 
 u8 xavix_state::lightgun_r(offs_t offset)
@@ -1313,7 +1313,7 @@ INPUT_PORTS_END
 void xavix_gungunad_state::xavix_gungunad(machine_config &config)
 {
 	xavix_nv_2mb(config);
-	m_gun[0]->reset_callback().set(m_soc, FUNC(xavix_soc_device::reset_w));
+	m_gun[0]->reset_callback().set(m_soc, FUNC(xavix_soc_device_base::reset_w));
 }
 
 u8 xavix_gungunad_state::lightgun_r(offs_t offset)
@@ -1361,7 +1361,7 @@ void xavix_gungunrv_state::xavix_gungunrv(machine_config &config)
 {
 	xavix_i2c_24c04_4mb(config);
 	m_gun[0]->set_recoil_output("Player1_Gun_Recoil");
-	m_gun[0]->reset_callback().set(m_soc, FUNC(xavix_soc_device::reset_w));
+	m_gun[0]->reset_callback().set(m_soc, FUNC(xavix_soc_device_base::reset_w));
 	m_gun[0]->set_power_off_callback(*this, FUNC(xavix_gungunrv_state::request_power_off));
 }
 
@@ -1427,13 +1427,13 @@ INPUT_PORTS_END
 void xavix_rad_hnt_state::xavix_rad_hnt(machine_config &config)
 {
 	xavix_nv_1mb(config);
-	m_gun[0]->reset_callback().set(m_soc, FUNC(xavix_soc_device::reset_w));
+	m_gun[0]->reset_callback().set(m_soc, FUNC(xavix_soc_device_base::reset_w));
 }
 
 void xavix_rad_hnt_state::xavix_rad_hnt2(machine_config &config)
 {
 	xavix_nv_2mb(config);
-	m_gun[0]->reset_callback().set(m_soc, FUNC(xavix_soc_device::reset_w));
+	m_gun[0]->reset_callback().set(m_soc, FUNC(xavix_soc_device_base::reset_w));
 }
 
 u8 xavix_rad_hnt_state::lightgun_r(offs_t offset)
@@ -1632,7 +1632,7 @@ void xavix_rad_crdn_state::configure_remote(machine_config &config)
 {
 	XAVIX_CARDNIGHT_REMOTE(config, m_remote, peripheral_clock());
 	m_remote->dock_callback().set_ioport("ROW1").bit(4);
-	m_remote->set_event_callback(m_soc, FUNC(xavix_soc_device::trigger_io_event<0>));
+	m_remote->set_event_callback(m_soc, FUNC(xavix_soc_device_base::trigger_io_event<0>));
 	m_soc->raster_vblank_callback().append(m_remote, FUNC(xavix_cardnight_remote_device::vblank_w));
 }
 
@@ -1761,7 +1761,7 @@ void xavix_epo_baseball_state::configure_controllers(machine_config &config)
 {
 	XAVIX_BASEBALL_CONTROLLERS(config, m_controllers, peripheral_clock());
 	m_controllers->set_controller_type(xavix_baseball_controllers_device::controller_type::STADIUM_DX);
-	m_controllers->set_event_callback(m_soc, FUNC(xavix_soc_device::trigger_io_event<0>));
+	m_controllers->set_event_callback(m_soc, FUNC(xavix_soc_device_base::trigger_io_event<0>));
 	m_soc->raster_vblank_callback().append(m_controllers, FUNC(xavix_baseball_controllers_device::vblank_w));
 }
 
@@ -1858,7 +1858,7 @@ void xavix_epo_stad_state::xavix_epo_stad(machine_config &config)
 	xavix_2mb(config);
 
 	XAVIX_STADIUM_BAT(config, m_controllers, peripheral_clock());
-	m_controllers->set_event_callback(m_soc, FUNC(xavix_soc_device::trigger_io_event<0>));
+	m_controllers->set_event_callback(m_soc, FUNC(xavix_soc_device_base::trigger_io_event<0>));
 	m_soc->raster_vblank_callback().append(m_controllers, FUNC(xavix_stadium_bat_device::vblank_w));
 }
 
@@ -1898,7 +1898,7 @@ void xavix_tak_comt_state::xavix_tak_comt(machine_config &config)
 	m_soc->add_adc_route(MICROPHONE(config, "station_microphone", 1).front_center(), 0, 1.0);
 
 	XAVIX_COMET_BATON(config, m_baton_controller, peripheral_clock());
-	m_baton_controller->set_event_callback(m_soc, FUNC(xavix_soc_device::trigger_io_event<0>));
+	m_baton_controller->set_event_callback(m_soc, FUNC(xavix_soc_device_base::trigger_io_event<0>));
 	m_soc->io_output_callback<1>().append([this] (offs_t, u8 data, u8 direction)
 	{
 		m_baton_controller->ir_receiver_w(BIT(data & direction, 1));
@@ -1951,12 +1951,12 @@ void xavix_tak_wdg_state::xavix_tak_wdg(machine_config &config)
 	xavix_nv_2mb(config);
 
 	XAVIX_GRANBLADE(config, m_granblade, peripheral_clock());
-	m_granblade->set_event_callback(m_soc, FUNC(xavix_soc_device::trigger_io_event<0>));
+	m_granblade->set_event_callback(m_soc, FUNC(xavix_soc_device_base::trigger_io_event<0>));
 	m_soc->raster_vblank_callback().append(m_granblade, FUNC(xavix_granblade_device::vblank_w));
 
 	XAVIX_WEBKNIGHT(config, m_webknight, peripheral_clock());
 	// These callbacks deliver receiver-edge events, not maintained signal levels.
-	m_webknight->set_event_callback(m_soc, FUNC(xavix_soc_device::trigger_io_event<0>));
+	m_webknight->set_event_callback(m_soc, FUNC(xavix_soc_device_base::trigger_io_event<0>));
 	m_soc->raster_vblank_callback().append(m_webknight, FUNC(xavix_webknight_device::vblank_w));
 }
 
@@ -2138,7 +2138,7 @@ void xavix_epo_crok_state::xavix_epo_crok(machine_config &config)
 	xavix_i2c_24c04_4mb(config);
 
 	XAVIX_CROKET_CONTROLLERS(config, m_controllers, peripheral_clock());
-	m_controllers->set_event_callback(m_soc, FUNC(xavix_soc_device::trigger_io_event<0>));
+	m_controllers->set_event_callback(m_soc, FUNC(xavix_soc_device_base::trigger_io_event<0>));
 	m_soc->raster_vblank_callback().append(m_controllers, FUNC(xavix_croket_controllers_device::vblank_w));
 }
 
@@ -2240,7 +2240,7 @@ xavix_baseball_ball_device &xavix_state::configure_baseball(machine_config &conf
 
 	xavix_baseball_bat_device &bat(XAVIX_BASEBALL_BAT(config, "bat"));
 	bat.set_screen(m_screen);
-	bat.set_event_callback(m_soc, FUNC(xavix_soc_device::trigger_io_event<0>));
+	bat.set_event_callback(m_soc, FUNC(xavix_soc_device_base::trigger_io_event<0>));
 	m_soc->raster_vblank_callback().append(bat, FUNC(xavix_baseball_bat_device::vblank_w));
 	return ball;
 }
@@ -3336,7 +3336,7 @@ void xavix_tak_daig_state::xavix_tak_daig(machine_config &config)
 
 	XAVIX_DAIGUNDER_ROBOTS(config, m_robots, peripheral_clock());
 	m_robots->set_screen(m_screen);
-	m_robots->set_event_callback(m_soc, FUNC(xavix_soc_device::trigger_io_event<2>));
+	m_robots->set_event_callback(m_soc, FUNC(xavix_soc_device_base::trigger_io_event<2>));
 	m_soc->raster_vblank_callback().append(m_robots, FUNC(xavix_daigunder_robots_device::vblank_w));
 
 	SOFTWARE_LIST(config, "cart_list_daig").set_original("daigunder_cart");
@@ -4110,7 +4110,7 @@ void xavix_rad_mtrk_state::xavix_rad_mtrk(machine_config &config)
 	xavix_4mb(config);
 
 	xavix_mtrk_wheel_device &wheel(XAVIX_MTRK_WHEEL(config, "wheel"));
-	wheel.set_event_callback(m_soc, FUNC(xavix_soc_device::trigger_io_event<3>));
+	wheel.set_event_callback(m_soc, FUNC(xavix_soc_device_base::trigger_io_event<3>));
 }
 
 
@@ -4124,7 +4124,7 @@ void xavix_rad_mtrk_state::xavix_rad_mtrkp(machine_config &config)
 	xavixp_4mb(config);
 
 	xavix_mtrk_wheel_device &wheel(XAVIX_MTRK_WHEEL(config, "wheel"));
-	wheel.set_event_callback(m_soc, FUNC(xavix_soc_device::trigger_io_event<3>));
+	wheel.set_event_callback(m_soc, FUNC(xavix_soc_device_base::trigger_io_event<3>));
 }
 
 
@@ -4155,7 +4155,7 @@ void xavix_rad_madf_state::xavix_rad_madf(machine_config &config)
 	xavix_4mb(config);
 
 	xavix_madfb_ball_device &ball(XAVIX_MADFB_BALL(config, "ball", peripheral_clock()));
-	ball.set_event_callback(m_soc, FUNC(xavix_soc_device::trigger_io_event<0>));
+	ball.set_event_callback(m_soc, FUNC(xavix_soc_device_base::trigger_io_event<0>));
 }
 
 
@@ -4300,7 +4300,7 @@ void xavix_tak_beyu_state::xavix_tak_beyu(machine_config &config)
 
 	xavix_beyblade_ripcord_device &ripcord(XAVIX_BEYBLADE_RIPCORD(config, "ripcord"));
 	ripcord.set_screen(m_screen);
-	ripcord.set_event_callback(m_soc, FUNC(xavix_soc_device::trigger_io_event<0>));
+	ripcord.set_event_callback(m_soc, FUNC(xavix_soc_device_base::trigger_io_event<0>));
 	m_soc->raster_vblank_callback().append(ripcord, FUNC(xavix_beyblade_ripcord_device::vblank_w));
 }
 
@@ -4485,7 +4485,7 @@ void xavix_ltv_tam_state::xavix_ltv_tam(machine_config &config)
 	m_soc->set_anport_counter_mode(3);
 
 	XAVIX_TAMAGOTCHI_IR(config, m_tamagotchi, peripheral_clock());
-	m_tamagotchi->set_event_callback(m_soc, FUNC(xavix_soc_device::trigger_io_event<1>));
+	m_tamagotchi->set_event_callback(m_soc, FUNC(xavix_soc_device_base::trigger_io_event<1>));
 }
 
 void xavix_ltv_tam_state::io0_output_w(u8 data, u8 direction)

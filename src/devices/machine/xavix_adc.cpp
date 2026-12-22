@@ -298,7 +298,7 @@ void xavix_adc_device::check_original_completion(u64 now)
 u64 xavix_adc_device::current_clock() const
 {
 	if (m_generation == xavix_generation::ORIGINAL)
-		return xavix_soc_device::rounded_master_clocks(*this, machine().time());
+		return xavix_soc_device_base::rounded_master_clocks(*this, machine().time());
 	return attotime_to_clocks(machine().time());
 }
 
@@ -402,7 +402,7 @@ void xavix_adc_device::schedule_conversion()
 
 TIMER_CALLBACK_MEMBER(xavix_adc_device::conversion_tick)
 {
-	internal_update(m_generation == xavix_generation::SUPER_XAVIX ? xavix_soc_device::rounded_master_clocks(*this, machine().time()) : current_clock());
+	internal_update(m_generation == xavix_generation::SUPER_XAVIX ? xavix_soc_device_base::rounded_master_clocks(*this, machine().time()) : current_clock());
 }
 
 void xavix_adc_device::internal_update(u64 now)

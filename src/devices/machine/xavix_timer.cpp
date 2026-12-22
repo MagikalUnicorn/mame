@@ -102,7 +102,7 @@ u32 xavix_timer_device::clocks_to_tick() const
 u64 xavix_timer_device::current_clock() const
 {
 	if (m_generation == xavix_generation::ORIGINAL)
-		return xavix_soc_device::rounded_master_clocks(*this, machine().time());
+		return xavix_soc_device_base::rounded_master_clocks(*this, machine().time());
 	return attotime_to_clocks(machine().time());
 }
 

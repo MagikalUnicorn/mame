@@ -156,8 +156,8 @@ void superxavix_state::configure_mapped_memory()
 {
 	m_soc->use_mapped_code();
 	// Tile planes, bitstreams and bitmaps use the program view; sound and DMA retain their data view.
-	m_soc->set_video_read_callback(m_soc, FUNC(xavix_soc_device::read_program_byte));
-	m_super_soc->set_bitmap_read_callback(m_soc, FUNC(xavix_soc_device::read_program_byte));
+	m_soc->set_video_read_callback(m_soc, FUNC(xavix_soc_device_base::read_program_byte));
+	m_super_soc->set_bitmap_read_callback(m_soc, FUNC(xavix_soc_device_base::read_program_byte));
 }
 
 u8 superxavix_state::read_graphics_byte(u32 address)
@@ -674,7 +674,7 @@ void superxavix_xavbaseb_state::superxavix_xavbaseb(machine_config &config)
 	superxavix_i2c_24c08(config);
 
 	XAVIX_BASEBALL_CONTROLLERS(config, m_controllers, peripheral_clock());
-	m_controllers->set_event_callback(m_soc, FUNC(xavix_soc_device::trigger_io_event<0>));
+	m_controllers->set_event_callback(m_soc, FUNC(xavix_soc_device_base::trigger_io_event<0>));
 	m_soc->raster_vblank_callback().append(m_controllers, FUNC(xavix_baseball_controllers_device::vblank_w));
 }
 
@@ -701,7 +701,7 @@ void superxavix_xavgolf_state::superxavix_xavgolf(machine_config &config)
 	configure_xavixport_io(config);
 
 	XAVIX_GOLF_SWING(config, m_swing_sensor, peripheral_clock());
-	m_swing_sensor->set_event_callback(m_soc, FUNC(xavix_soc_device::trigger_io_event<0>));
+	m_swing_sensor->set_event_callback(m_soc, FUNC(xavix_soc_device_base::trigger_io_event<0>));
 	m_soc->raster_vblank_callback().append(m_swing_sensor, FUNC(xavix_golf_swing_device::vblank_w));
 }
 
@@ -895,7 +895,7 @@ void superxavix_xavjmat_state::configure_mat(machine_config &config, xavix_ir_st
 	configure_xavixport_io(config);
 
 	XAVIX_IR_STEP_MAT(config, m_mat, peripheral_clock()).set_protocol(type);
-	m_mat->set_event_callback(m_soc, FUNC(xavix_soc_device::trigger_io_event<0>));
+	m_mat->set_event_callback(m_soc, FUNC(xavix_soc_device_base::trigger_io_event<0>));
 	m_soc->raster_vblank_callback().append(m_mat, FUNC(xavix_ir_step_mat_device::vblank_w));
 }
 
@@ -933,7 +933,7 @@ xavixport_io_device &superxavix_i2c_pio1_state::configure_xavix_step_mat(machine
 	xavixport_io_device &xavixport_io(configure_xavixport_io(config));
 	xavix_ir_step_mat_device &ir_mat(XAVIX_IR_STEP_MAT(config, "ir_mat", peripheral_clock()));
 	ir_mat.set_protocol(xavix_ir_step_mat_device::protocol::AEROSTEP);
-	ir_mat.set_event_callback(m_soc, FUNC(xavix_soc_device::trigger_io_event<0>));
+	ir_mat.set_event_callback(m_soc, FUNC(xavix_soc_device_base::trigger_io_event<0>));
 	m_soc->raster_vblank_callback().append(ir_mat, FUNC(xavix_ir_step_mat_device::vblank_w));
 
 	xavix_step_mat_device &wired_mat(XAVIX_STEP_MAT(config, "wired_mat"));
@@ -1069,7 +1069,7 @@ void superxavix_i2c_pio1_state::superxavix_domfitex(machine_config &config)
 	m_super_soc->pio_input_callback<2>().append(step_port, FUNC(domyos_step_port_device::pio_r)).mask(0x04);
 	m_super_soc->pio_input_callback<2>().append_ioport("PIO2").mask(0x80);
 	m_super_soc->pio_output_callback<2>().append(step_port, FUNC(domyos_step_port_device::pio_w));
-	step_port.set_event_callback(m_soc, FUNC(xavix_soc_device::trigger_io_event<1>));
+	step_port.set_event_callback(m_soc, FUNC(xavix_soc_device_base::trigger_io_event<1>));
 }
 
 // Stand-in for domdance's undumped dsPIC33FJ12GP202, based on the I/O protocol
@@ -1253,7 +1253,7 @@ void superxavix_tmy_rkmj_state::superxavix_tmy_rkmj(machine_config &config)
 	superxavix_i2c_24c04(config);
 
 	XAVIX_ROCKMAN_ARM(config, m_arm_controller, peripheral_clock());
-	m_arm_controller->set_event_callback(m_soc, FUNC(xavix_soc_device::trigger_io_event<0>));
+	m_arm_controller->set_event_callback(m_soc, FUNC(xavix_soc_device_base::trigger_io_event<0>));
 	m_soc->raster_vblank_callback().append(m_arm_controller, FUNC(xavix_rockman_arm_device::vblank_w));
 }
 
@@ -1297,7 +1297,7 @@ void superxavix_epo_tfit_state::superxavix_epo_tfit(machine_config &config)
 	superxavix_i2c_24c04_4mb(config);
 
 	XAVIX_TFIT_RACKETS(config, m_rackets, peripheral_clock());
-	m_rackets->set_event_callback(m_soc, FUNC(xavix_soc_device::trigger_io_event<0>));
+	m_rackets->set_event_callback(m_soc, FUNC(xavix_soc_device_base::trigger_io_event<0>));
 	m_soc->raster_vblank_callback().append(m_rackets, FUNC(xavix_tfit_rackets_device::vblank_w));
 }
 
@@ -1339,7 +1339,7 @@ void superxavix_ban_bkgj_state::superxavix_ban_bkgj(machine_config &config)
 	superxavix_i2c_24c04_4mb(config);
 
 	XAVIX_SURVI_BUSTER(config, m_survi_buster, peripheral_clock());
-	m_survi_buster->set_event_callback(m_soc, FUNC(xavix_soc_device::trigger_io_event<0>));
+	m_survi_buster->set_event_callback(m_soc, FUNC(xavix_soc_device_base::trigger_io_event<0>));
 	m_soc->raster_vblank_callback().append(m_survi_buster, FUNC(xavix_survi_buster_device::vblank_w));
 }
 
@@ -1415,7 +1415,7 @@ void superxavix_ban_ordj_state::superxavix_ban_ordj(machine_config &config)
 	superxavix_i2c_24c04(config);
 
 	XAVIX_HIBIKI_STICKS(config, m_sticks, peripheral_clock());
-	m_sticks->set_event_callback(m_soc, FUNC(xavix_soc_device::trigger_io_event<0>));
+	m_sticks->set_event_callback(m_soc, FUNC(xavix_soc_device_base::trigger_io_event<0>));
 	m_soc->raster_vblank_callback().append(m_sticks, FUNC(xavix_hibiki_sticks_device::vblank_w));
 }
 
@@ -1449,7 +1449,7 @@ void superxavix_anpanmdx_state::superxavix_anpanmdx(machine_config &config)
 	superxavix_i2c_24c08(config);
 
 	XAVIX_ANPANMAN_STICKS(config, m_sticks, peripheral_clock());
-	m_sticks->set_event_callback(m_soc, FUNC(xavix_soc_device::trigger_io_event<0>));
+	m_sticks->set_event_callback(m_soc, FUNC(xavix_soc_device_base::trigger_io_event<0>));
 	m_soc->raster_vblank_callback().append(m_sticks, FUNC(xavix_anpanman_sticks_device::vblank_w));
 }
 
@@ -1523,7 +1523,7 @@ void superxavix_i2c_camera_state::superxavix_epo_rgfj(machine_config &config)
 	camera.set_target_shape(xavix_analog_image_sensor_device::target_shape::ROD);
 	// Acquisition starts in the frame gap, before the ROM masks video interrupts to read the next images.
 	camera.set_event_source(xavix_analog_image_sensor_device_base::event_source::FRAME_END);
-	camera.set_event_callback(m_soc, FUNC(xavix_soc_device::trigger_io_event<1>));
+	camera.set_event_callback(m_soc, FUNC(xavix_soc_device_base::trigger_io_event<1>));
 	m_soc->adc_input_callback<0>().set(camera, FUNC(xavix_analog_image_sensor_device_base::pixel_r));
 }
 
@@ -1554,7 +1554,7 @@ void superxavix_i2c_camera_state::superxavix_ban_reflective_camera(machine_confi
 	camera.set_exposure_period(attotime::from_usec(REFLECTIVE_EXPOSURE_USEC));
 	camera.set_pixel_clocks(41, 15);
 	camera.set_event_source(xavix_analog_image_sensor_device_base::event_source::EXPOSURE_START);
-	camera.set_event_callback(m_soc, FUNC(xavix_soc_device::trigger_io_event<1>));
+	camera.set_event_callback(m_soc, FUNC(xavix_soc_device_base::trigger_io_event<1>));
 	m_soc->adc_input_callback<0>().set(camera, FUNC(xavix_analog_image_sensor_device_base::pixel_r));
 }
 
@@ -2098,7 +2098,7 @@ void superxavix_epo_kabj_state::superxavix_epo_kabj(machine_config &config)
 	m_legacy_connected_inputs[1] = 0xf7;
 
 	XAVIX_EPO_KABJ_CARD_READER(config, m_card_reader);
-	m_card_reader->set_event_callback(m_soc, FUNC(xavix_soc_device::trigger_io_event<3>));
+	m_card_reader->set_event_callback(m_soc, FUNC(xavix_soc_device_base::trigger_io_event<3>));
 }
 
 u16 superxavix_epo_kabj_state::keyboard_levels_r()
@@ -2411,7 +2411,7 @@ void superxavix_tvpc_state::configure_tvpc_controller(machine_config &config)
 	m_tvpc->right_shift_callback().set_ioport("RIGHT_SHIFT").bit(0);
 	m_tvpc->player_callback<0>().set_ioport("P1");
 	m_tvpc->player_callback<1>().set_ioport("P2");
-	m_tvpc->set_event_callback(m_soc, FUNC(xavix_soc_device::trigger_io_event<2>));
+	m_tvpc->set_event_callback(m_soc, FUNC(xavix_soc_device_base::trigger_io_event<2>));
 	m_soc->raster_vblank_callback().append(m_tvpc, FUNC(xavix_tvpc_controller_device::vblank_w));
 }
 
@@ -2520,7 +2520,7 @@ void superxavix_suprtvpc_state::superxavix_suprtvpc(machine_config &config)
 		cart.ir_data_callback().set(rackets, FUNC(xavix_ir_motion_device::data_r));
 		cart.vblank_callback().set(rackets, FUNC(xavix_ir_motion_device::vblank_w));
 	});
-	m_cart->set_ir_rx_callback(m_soc, FUNC(xavix_soc_device::trigger_io_event<0>));
+	m_cart->set_ir_rx_callback(m_soc, FUNC(xavix_soc_device_base::trigger_io_event<0>));
 	m_soc->raster_vblank_callback().append(m_cart, FUNC(suprtvpc_cart_slot_device::vblank_w));
 
 	SOFTWARE_LIST(config, "cart_list").set_original("suprtvpc_cart");
@@ -2689,7 +2689,7 @@ void superxavix_epo_ntpj_state::superxavix_epo_ntpj(machine_config &config)
 	m_piano->key_callback<0>().set_ioport("PIANO0");
 	m_piano->key_callback<1>().set_ioport("PIANO1");
 	m_piano->key_callback<2>().set_ioport("PIANO2");
-	m_piano->set_event_callback(m_soc, FUNC(xavix_soc_device::trigger_io_event<1>));
+	m_piano->set_event_callback(m_soc, FUNC(xavix_soc_device_base::trigger_io_event<1>));
 
 	TVPC_MOUSE_PORT(config, m_mouse).set_default_option("mic_mouse");
 	m_mouse->option_add("mic_mouse", TVPC_HK_MOUSE);
