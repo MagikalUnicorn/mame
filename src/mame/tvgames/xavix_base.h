@@ -79,8 +79,9 @@ public:
 protected:
 	using video_standard = xavix_video_device::video_standard;
 
-	static constexpr XTAL NTSC_MASTER_CLOCK = 3.579545_MHz_XTAL * 12;
-	static constexpr u32 PAL_MASTER_CLOCK = 42'562'740;
+	// The clock ratios are inferred from the crystal frequencies and measured field rates.
+	static constexpr XTAL NTSC_MASTER_CLOCK = 3.579545_MHz_XTAL * 48 / 4;
+	static constexpr XTAL PAL_MASTER_CLOCK = 4.433619_MHz_XTAL * 48 / 5;
 	static constexpr u32 NTSC_LINE_CLOCKS = xavix_video_device::NTSC_LINE_CLOCKS;
 	static constexpr u32 PAL_LINE_CLOCKS = xavix_video_device::PAL_LINE_CLOCKS;
 	static constexpr u32 NTSC_RASTER_WIDTH = (NTSC_LINE_CLOCKS + xavix_video_device::PICTURE_PIXEL_CLOCKS - 1) / xavix_video_device::PICTURE_PIXEL_CLOCKS;
