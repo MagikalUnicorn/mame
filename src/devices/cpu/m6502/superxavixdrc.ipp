@@ -217,9 +217,9 @@ struct superxavix_device::drc_impl
 		UML_STORE(block, &m_cpu.m_P, 0, I1, SIZE_BYTE, SCALE_x1);
 	}
 
-	void nz(drcuml_block &block, u8 &reg)
+	// I0 still holds the result just stored.
+	void nz(drcuml_block &block)
 	{
-		UML_LOAD(block, I0, &reg, 0, SIZE_BYTE, SCALE_x1);
 		UML_LOAD(block, I1, &m_cpu.m_P, 0, SIZE_BYTE, SCALE_x1);
 		finish_nz(block, uml::I0);
 	}
@@ -318,7 +318,7 @@ struct superxavix_device::drc_impl
 		UML_LOAD(block, I0, &src, 0, SIZE_BYTE, SCALE_x1);
 		UML_STORE(block, &dest, 0, I0, SIZE_BYTE, SCALE_x1);
 		if (flags)
-			nz(block, dest);
+			nz(block);
 	}
 
 	void modify(drcuml_block &block, u8 op, u8 &reg)
@@ -352,7 +352,7 @@ struct superxavix_device::drc_impl
 			return;
 		}
 		UML_STORE(block, &reg, 0, I0, SIZE_BYTE, SCALE_x1);
-		nz(block, reg);
+		nz(block);
 	}
 
 	template <typename T>
@@ -393,7 +393,7 @@ struct superxavix_device::drc_impl
 		default: fatalerror("Unexpected SuperXaviX ALU opcode %02x", op);
 		}
 		UML_STORE(block, &m_cpu.m_A, 0, I0, SIZE_BYTE, SCALE_x1);
-		nz(block, m_cpu.m_A);
+		nz(block);
 	}
 
 	void pointer(drcuml_block &block, u8 op)
@@ -409,14 +409,13 @@ struct superxavix_device::drc_impl
 				UML_SUB(block, I1, I0, 1);
 			UML_ROLINS(block, I0, I1, 0, 0xff);
 			UML_STORE(block, &reg, 0, I0, SIZE_DWORD, SCALE_x1);
-			UML_LOAD(block, I1, &m_cpu.m_P, 0, SIZE_BYTE, SCALE_x1);
-			finish_nz(block, uml::I0);
+			nz(block);
 		}
 		else if (BIT(op, 5))
 		{
 			UML_SHR(block, I0, I0, shift);
 			UML_STORE(block, &m_cpu.m_A, 0, I0, SIZE_BYTE, SCALE_x1);
-			nz(block, m_cpu.m_A);
+			nz(block);
 		}
 		else
 		{
@@ -482,7 +481,7 @@ struct superxavix_device::drc_impl
 		case 0xba:
 			UML_LOAD(block, I0, &m_cpu.m_SP, 0, SIZE_WORD, SCALE_x1);
 			UML_STORE(block, &m_cpu.m_X, 0, I0, SIZE_BYTE, SCALE_x1);
-			nz(block, m_cpu.m_X);
+			nz(block);
 			break;
 		case 0x02: case 0x18: case 0x38: flag(block, op, F_C); break;
 		case 0x89: case 0xb8: flag(block, op, F_V); break;

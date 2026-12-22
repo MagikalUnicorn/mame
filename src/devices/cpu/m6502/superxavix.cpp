@@ -194,6 +194,11 @@ void superxavix_device::observe_address(u32 address)
 		m_data_valid = 0;
 }
 
+bool superxavix_device::data_buffer_hit(u32 address) const
+{
+	return m_data_tag == (address & ~1U) && BIT(m_data_valid, address & 1);
+}
+
 u8 superxavix_device::raw_instruction(u32 address)
 {
 	if (address == 0xfe)
@@ -218,7 +223,7 @@ u32 superxavix_device::continue_burst(u32 next)
 	// A data miss can take a single interposed transfer while an
 	// instruction fill is in progress. Keep the two buffers independent.
 	bool const request = m_access_kind == access_kind::DATA && !m_access_started && xavix_bus_timing::external_access(m_access_address)
-			&& !(m_data_tag == (m_access_address & ~1U) && BIT(m_data_valid, m_access_address & 1));
+			&& !data_buffer_hit(m_access_address);
 	xavix_bus_timing const data_timing(request ? memory_control(m_access_address) : 0);
 	u32 data_clocks = request ? data_timing.access_clocks() : 0;
 	u32 const delay = m_burst_clocks_cb(clocks, timing.access_clocks(), data_clocks);
@@ -514,7 +519,7 @@ u8 superxavix_device::memory_access(u32 address, access_kind kind, u8 data)
 			}
 		}
 		// A valid data-buffer byte also completes same-word writes without an external transfer.
-		else if (m_data_tag == (address & ~1U) && BIT(m_data_valid, address & 1))
+		else if (data_buffer_hit(address))
 		{
 			m_access_kind = access_kind::NONE;
 			return m_data_cache[address & 1];

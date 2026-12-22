@@ -126,6 +126,7 @@ private:
 	u8 memory_control(u32 address);
 	u32 continue_burst(u32 next);
 	void observe_address(u32 address);
+	bool data_buffer_hit(u32 address) const;
 	u8 raw_instruction(u32 address);
 
 	u64 active_cycle() const { return m_cycle_end && m_icount > 0 ? m_cycle_end - m_icount : total_cycles(); }
