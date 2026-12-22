@@ -94,10 +94,10 @@ void xavix_bus_device::device_start()
 		save_item(STRUCT_MEMBER(m_sound_queue, data));
 		save_item(NAME(m_sound_position));
 		save_item(NAME(m_sound_head));
-		save_item(NAME(m_graphics_fetches.first));
-		save_item(NAME(m_graphics_fetches.last));
-		save_item(NAME(m_graphics_fetches.header_end));
-		save_item(NAME(m_graphics_fetches.commands));
+		save_item(STRUCT_MEMBER(m_graphics_fetches, first));
+		save_item(STRUCT_MEMBER(m_graphics_fetches, last));
+		save_item(STRUCT_MEMBER(m_graphics_fetches, header_end));
+		save_item(STRUCT_MEMBER(m_graphics_fetches, commands));
 		save_item(NAME(m_graphics_commands));
 		save_item(NAME(m_grid_start));
 		save_item(NAME(m_graphics_ready));
@@ -733,12 +733,13 @@ void xavix_bus_device::update_bus_demand()
 	};
 
 	// With mixed widths the sixteen-pixel map joins every second fetch.
+	constexpr int columns = xavix_video_device::FETCH_COLUMNS;
 	u32 const narrow = fetches.map_reads_8;
 	u32 const wide = fetches.map_reads_16;
 	m_tilemap_wait = narrow
-		? (cost(TILE8_WAIT_CLOCKS, narrow, 32) + cost(TILE8_WAIT_CLOCKS, narrow + wide * 2, 32) + 1) / 2
-		: cost(TILE16_WAIT_CLOCKS, wide, 16);
-	m_graphics_fetches = m_column > 16 ? m_video->scanline_fetches(1).graphics : fetches.graphics;
+		? (cost(TILE8_WAIT_CLOCKS, narrow, columns) + cost(TILE8_WAIT_CLOCKS, narrow + wide * 2, columns) + 1) / 2
+		: cost(TILE16_WAIT_CLOCKS, wide, columns / 2);
+	m_graphics_fetches = xavix_video_device::fetch_slot(m_column).next_row ? m_video->scanline_fetches(1).graphics : fetches.graphics;
 	m_graphics_address = 0;
 	m_graphics_commands = 0;
 
@@ -824,30 +825,29 @@ u32 xavix_bus_device::service_external_requests(u64 now, std::optional<u8> dma_a
 	if (dma_access)
 		m_external.advance();
 
-	// Fetch half a line ahead. Column zero is fetched at the end of
-	// this row and again at the start of the next. Sparse maps expose
-	// a three-clock offset even when column 31 is empty.
+	// Sparse maps expose a three-clock offset at the midpoint even
+	// when the preceding column is empty.
 	for (;;)
 	{
 		u64 graphics = ~u64(0);
 		offs_t address = 0;
 		u32 index = 0;
-		while (m_column <= 32)
+		while (m_column <= xavix_video_device::FETCH_COLUMNS)
 		{
-			u64 const slot = m_grid_start + (m_column + (m_column < 16)) * COLUMN_CLOCKS;
+			u64 const slot = m_grid_start + (m_column + (m_column < xavix_video_device::FETCH_MIDPOINT)) * COLUMN_CLOCKS;
 			if (!dma_access && slot >= now)
 				break;
-			index = (m_column <= 16) ? (m_column + 16) & 31 : m_column - 17;
+			index = xavix_video_device::fetch_slot(m_column).column;
 			if (!m_graphics_address && !m_graphics_commands)
 			{
-				m_graphics_address = m_graphics_fetches.first[index];
-				m_graphics_commands = m_graphics_fetches.commands[index];
+				m_graphics_address = m_graphics_fetches[index].first;
+				m_graphics_commands = m_graphics_fetches[index].commands;
 			}
 			if (m_graphics_address || m_graphics_commands)
 			{
-				graphics = std::max(m_graphics_ready, slot + (m_column == 16 ? xavix_device::CLOCK_DIVIDER : 0));
+				graphics = std::max(m_graphics_ready, slot + (m_column == xavix_video_device::FETCH_MIDPOINT ? xavix_device::CLOCK_DIVIDER : 0));
 				address = m_graphics_commands
-						? (m_graphics_fetches.header_end[index] - std::bit_width(m_graphics_commands)) & 0x07ffffff
+						? (m_graphics_fetches[index].header_end - std::bit_width(m_graphics_commands)) & 0x07ffffff
 						: m_graphics_address;
 				break;
 			}
@@ -908,7 +908,7 @@ u32 xavix_bus_device::service_external_requests(u64 now, std::optional<u8> dma_a
 				m_graphics_commands ^= std::bit_floor(m_graphics_commands);
 				m_sample_address = address;
 				m_bus_free = std::max(m_bus_free, graphics) + m_external_access_clocks_cb(address);
-				int const fetched = std::popcount(m_graphics_fetches.commands[index] ^ m_graphics_commands);
+				int const fetched = std::popcount(m_graphics_fetches[index].commands ^ m_graphics_commands);
 				m_graphics_ready = m_bus_free + (m_graphics_commands ? (BIT(fetched, 0) ? 0 : 2) : 4);
 				if (!m_graphics_commands && !m_graphics_address)
 					advance_column();
@@ -919,7 +919,7 @@ u32 xavix_bus_device::service_external_requests(u64 now, std::optional<u8> dma_a
 				// The CPU can sample part way through the strip. Batch
 				// bytes only for a DMA grant and stop for competing sound.
 				u64 const start = std::max(m_bus_free, graphics);
-				offs_t const last = m_graphics_fetches.last[index];
+				offs_t const last = m_graphics_fetches[index].last;
 				u32 const length = m_external_access_clocks_cb(m_graphics_address);
 				u32 count = std::min(last, m_graphics_address | 0x7fffU) - m_graphics_address + 1;
 				if (!dma_access || (priority != VIDEO_PRIORITY && sound < start + count * length))
@@ -930,7 +930,7 @@ u32 xavix_bus_device::service_external_requests(u64 now, std::optional<u8> dma_a
 				if (m_sample_address == last)
 				{
 					// Inline commands already account for strip setup.
-					m_graphics_ready = m_bus_free + (m_graphics_fetches.commands[index] ? 0 : 5);
+					m_graphics_ready = m_bus_free + (m_graphics_fetches[index].commands ? 0 : 5);
 					advance_column();
 				}
 			}
@@ -942,7 +942,7 @@ u32 xavix_bus_device::service_external_requests(u64 now, std::optional<u8> dma_a
 void xavix_bus_device::advance_column()
 {
 	m_graphics_address = 0;
-	if (++m_column == 17)
+	if (++m_column == xavix_video_device::FETCH_MIDPOINT + 1)
 		m_graphics_fetches = m_video->scanline_fetches(1).graphics;
 }
 

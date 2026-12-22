@@ -25,14 +25,34 @@ public:
 	// TODO: Confirm PAL-M and PAL-N selection and status encoding on applicable hardware.
 	enum class video_standard : u8 { NTSC, PAL_M, PAL_N, PAL };
 
-	// The external burst selected in each eight-pixel column.
-	struct fetch_addresses
+	static constexpr int FETCH_WIDTH = 8;
+	static constexpr int FETCH_COLUMNS = 32;
+	static constexpr int FETCH_MIDPOINT = FETCH_COLUMNS / 2;
+
+	struct fetch_position
 	{
-		std::array<offs_t, 32> first;
-		std::array<offs_t, 32> last;
-		std::array<offs_t, 32> header_end;
-		std::array<u64, 32> commands;
+		int column;
+		bool next_row;
 	};
+
+	// Fetch half a line ahead. Column zero closes one row and starts the next.
+	static constexpr fetch_position fetch_slot(int slot)
+	{
+		if (slot > FETCH_MIDPOINT)
+			return { slot - FETCH_MIDPOINT - 1, true };
+		return { (slot + FETCH_MIDPOINT) & (FETCH_COLUMNS - 1), false };
+	}
+
+	// The external burst selected in each eight-pixel column.
+	struct column_fetch
+	{
+		offs_t first;
+		offs_t last;
+		offs_t header_end;
+		u64 commands;
+	};
+	using fetch_addresses = std::array<column_fetch, FETCH_COLUMNS>;
+
 	struct fetch_demand
 	{
 		fetch_addresses graphics;
@@ -77,7 +97,7 @@ protected:
 	static constexpr int SPRITE_RAM_PLANES = 8;
 	static constexpr int SPRITE_RAM_SIZE = SPRITE_COUNT * SPRITE_RAM_PLANES;
 	static constexpr int PALETTE_BANK_ENTRIES = 0x100;
-	static constexpr int TILEMAP_WRAP_WIDTH = 0x100;
+	static constexpr int TILEMAP_WRAP_WIDTH = FETCH_COLUMNS * FETCH_WIDTH;
 	static constexpr int TILEMAP_WRAP_HEIGHT = 0x100;
 	static constexpr u8 TRANSPARENT_HUE_MIN = 0x18;
 	static constexpr u8 INLINE_HEADER_END = 0x06;
@@ -298,8 +318,7 @@ protected:
 	devcb_read8 m_sprite_dma_source_cb;
 	device_delegate<void ()> m_sprite_request_cb;
 	required_shared_ptr<u8> m_spriteram;
-	required_shared_ptr<u8> m_tilemap1_regs;
-	required_shared_ptr<u8> m_tilemap2_regs;
+	required_shared_ptr_array<u8, 2> m_tilemap_regs;
 	required_shared_ptr<u8> m_graphics_palram_sh;
 	required_shared_ptr<u8> m_graphics_palram_l;
 	required_shared_ptr<u8> m_raster_irq_x;
@@ -497,6 +516,15 @@ private:
 		bool enabled = false;
 	};
 
+	struct bitmap_window
+	{
+		u32 base;
+		int left;
+		int bits_per_pixel;
+		int pixels;
+		u32 fetch_bytes;
+	};
+
 	enum bitmap_register : u32
 	{
 		BITMAP_TOP = 0x00,
@@ -547,6 +575,7 @@ private:
 	TIMER_CALLBACK_MEMBER(picture_nmi);
 	TIMER_CALLBACK_MEMBER(video_field_start);
 	void bitmap_params_w(offs_t offset, u8 data);
+	bitmap_window bitmap_source() const;
 	void update_bitmap_rows(int scanline);
 	void advance_bitmap_row(bool reference, u16 &position, bitmap_row &row) const;
 

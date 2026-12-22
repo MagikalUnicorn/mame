@@ -68,8 +68,7 @@ xavix_video_device::xavix_video_device(const machine_config &mconfig, device_typ
 	, m_sprite_dma_source_cb(*this, 0xff)
 	, m_sprite_request_cb(*this)
 	, m_spriteram(*this, "spriteram")
-	, m_tilemap1_regs(*this, "tilemap1_regs")
-	, m_tilemap2_regs(*this, "tilemap2_regs")
+	, m_tilemap_regs(*this, "tilemap%u_regs", 1U)
 	, m_graphics_palram_sh(*this, "graphics_palram_sh")
 	, m_graphics_palram_l(*this, "graphics_palram_l")
 	, m_raster_irq_x(*this, "raster_irq_x")
@@ -122,10 +121,10 @@ void xavix_video_device::map(address_map &map)
 	map(0x6fc0, 0x6fc0).w(FUNC(xavix_video_device::pixel_decoder_ctrl_w));
 
 	// Tilemap 1 registers
-	map(0x6fc8, 0x6fcf).ram().w(FUNC(xavix_video_device::tilemap_regs_w<0>)).share(m_tilemap1_regs);
+	map(0x6fc8, 0x6fcf).ram().w(FUNC(xavix_video_device::tilemap_regs_w<0>)).share(m_tilemap_regs[0]);
 
 	// Tilemap 2 registers
-	map(0x6fd0, 0x6fd7).ram().w(FUNC(xavix_video_device::tilemap_regs_w<1>)).share(m_tilemap2_regs);
+	map(0x6fd0, 0x6fd7).ram().w(FUNC(xavix_video_device::tilemap_regs_w<1>)).share(m_tilemap_regs[1]);
 
 	// Sprite control
 	map(0x6fd8, 0x6fd8).mirror(type() == SUPERXAVIX_VIDEO ? 0x07 : 0x00).lr8(NAME([this] () -> u8 { return m_sprite_address_mode; })).w(FUNC(xavix_video_device::sprite_address_mode_w));
@@ -369,8 +368,8 @@ void xavix_video_device::device_reset()
 	m_sprite_dma_cpu_started = false;
 	m_sprite_dma_write = 0;
 	m_sprite_dma_timer->adjust(attotime::never);
-	std::fill_n(&m_tilemap1_regs[0], TILEMAP_REGISTER_COUNT, 0x00);
-	std::fill_n(&m_tilemap2_regs[0], TILEMAP_REGISTER_COUNT, 0x00);
+	for (auto &regs : m_tilemap_regs)
+		std::fill_n(&regs[0], TILEMAP_REGISTER_COUNT, 0x00);
 	std::ranges::fill(m_segment_regs, 0x00);
 	std::ranges::fill(m_text_array, 0x00);
 
@@ -860,7 +859,7 @@ void xavix_video_device::tilemap_regs_w(offs_t offset, u8 data, u8 mem_mask)
 	}
 
 	static_assert(Layer < 2);
-	auto &regs = Layer ? m_tilemap2_regs : m_tilemap1_regs;
+	auto &regs = m_tilemap_regs[Layer];
 	data = ((regs[offset] & ~mem_mask) | (data & mem_mask)) & TILEMAP_REGISTER_MASK[offset];
 	u8 const changed = regs[offset] ^ data;
 	if (changed)

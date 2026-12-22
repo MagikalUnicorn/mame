@@ -69,7 +69,7 @@ protected:
 private:
 	static constexpr u8 LOW_READ_CLOCKS = 4;
 	static constexpr u8 MIN_WAIT_READ_CLOCKS = 6;
-	static constexpr u32 COLUMN_CLOCKS = 8 * xavix_video_device::PICTURE_PIXEL_CLOCKS;
+	static constexpr u32 COLUMN_CLOCKS = xavix_video_device::FETCH_WIDTH * xavix_video_device::PICTURE_PIXEL_CLOCKS;
 
 	enum : u16
 	{

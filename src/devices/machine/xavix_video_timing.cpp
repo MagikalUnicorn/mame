@@ -514,24 +514,19 @@ TIMER_CALLBACK_MEMBER(xavix_video_device::fixed_picture_nmi)
 
 void xavix_video_device::latch_tilemap_bank(u32 layer, int x, int y)
 {
-	u8 const *const regs = layer ? m_tilemap2_regs : m_tilemap1_regs;
+	u8 const *const regs = m_tilemap_regs[layer];
 	if ((regs[TILEMAP_CTRL] != (TILEMAP_ENABLE | 4)) || (y < PICTURE_FIRST_ROW) || (y >= PICTURE_END_ROW))
 		return;
 
-	// Modes 5-7 retain the high byte fetched in mode 4. Fetches run half
-	// a line ahead, repeating X0 at the row boundary. On the final line
-	// there is no following row to prefetch.
-	constexpr int half = TILEMAP_WRAP_WIDTH / 2;
-	x = std::clamp(x, 0, TILEMAP_WRAP_WIDTH) & ~7;
-	if (x < half)
-		x += half - 8;
-	else if ((x == half) || (y == PICTURE_END_ROW - 1))
-		x = 0;
-	else
-	{
-		x -= half + 8;
+	// Modes 5-7 retain the high byte fetched in mode 4. The first slot
+	// starts at X8. The final line has no following row to prefetch.
+	int column = std::clamp(x, 0, TILEMAP_WRAP_WIDTH) / FETCH_WIDTH;
+	if (y == PICTURE_END_ROW - 1)
+		column = std::min(column, FETCH_MIDPOINT);
+	auto const fetch = fetch_slot((column < FETCH_MIDPOINT) ? column - 1 : column);
+	x = fetch.column * FETCH_WIDTH;
+	if (fetch.next_row)
 		++y;
-	}
 
 	int const width = 8 << BIT(regs[TILEMAP_FORMAT], 4);
 	int const height = 8 << BIT(regs[TILEMAP_FORMAT], 5);

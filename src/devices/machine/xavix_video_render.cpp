@@ -427,7 +427,7 @@ u64 xavix_video_device::decode_inline_header(tile_data &tile) const
 template <typename Visitor>
 u32 xavix_video_device::for_each_tile(int layer, int first, int last, Visitor &&visit) const
 {
-	u8 const *const regs = layer ? m_tilemap2_regs : m_tilemap1_regs;
+	u8 const *const regs = m_tilemap_regs[layer];
 	// Bit 7 gates the entire layer.
 	if (!(regs[TILEMAP_CTRL] & TILEMAP_ENABLE))
 		return 0;
@@ -808,7 +808,7 @@ u32 xavix_video_device::tile_data::external_bytes(int line, int x, bool wrap, u6
 	// High banks are external throughout, low banks only from $8000.
 	offs_t const start = row_address(line);
 	u32 bytes = 0;
-	for (int i = 0; i < width; i += 8)
+	for (int i = 0; i < width; i += FETCH_WIDTH)
 	{
 		int const pixel = wrap ? ((x + i) & (TILEMAP_WRAP_WIDTH - 1)) : x + i;
 		offs_t const first = start + i * bpp / 8;
@@ -828,13 +828,10 @@ u32 xavix_video_device::tile_data::external_bytes(int line, int x, bool wrap, u6
 		// Track one strip per column. An inline header precedes just
 		// the first strip, and can itself cross into internal memory.
 		u64 const header = i ? 0 : commands;
-		if ((first_external || header) && (pixel > -8) && (pixel < TILEMAP_WRAP_WIDTH))
+		if ((first_external || header) && (pixel > -FETCH_WIDTH) && (pixel < TILEMAP_WRAP_WIDTH))
 		{
-			int const column = std::max(0, pixel) / 8;
-			graphics.first[column] = first_external;
-			graphics.last[column] = last_external;
-			graphics.commands[column] = header;
-			graphics.header_end[column] = address;
+			int const column = std::max(0, pixel) / FETCH_WIDTH;
+			graphics[column] = { first_external, last_external, address, header };
 		}
 	}
 	return bytes;
@@ -902,7 +899,7 @@ auto xavix_video_device::scanline_fetches(int ahead) const -> fetch_demand
 	// fetch together on columns where they both need a new tile.
 	for (int layer = 0; layer < 2; ++layer)
 	{
-		u8 const *const regs = layer ? m_tilemap2_regs : m_tilemap1_regs;
+		u8 const *const regs = m_tilemap_regs[layer];
 		if (BIT(regs[TILEMAP_FORMAT], 4))
 			result.map_reads_16 += maps[layer];
 		else
@@ -936,20 +933,15 @@ auto superxavix_video_device::display_reads() -> display_demand
 	});
 	result.internal += maps[0] + maps[1];
 
-	u8 const mode = m_bitmap_params[BITMAP_CTRL];
-	if (BIT(mode, 0))
+	if (BIT(m_bitmap_params[BITMAP_CTRL], 0))
 	{
 		update_bitmap_rows(line);
 		bitmap_row const &row = m_bitmap_rows[line];
-		u32 const left = get_u16le(&m_bitmap_params[BITMAP_ADDRESS_LEFT]);
-		u32 const right = get_u16le(&m_bitmap_params[BITMAP_ADDRESS_RIGHT]);
-		int const width = get_u16le(&m_bitmap_params[BITMAP_RIGHT]) - get_u16le(&m_bitmap_params[BITMAP_LEFT]);
-		if (row.enabled && right > left && width > 0)
+		if (row.enabled)
 		{
-			u32 const base = u32(get_u16le(&m_bitmap_params[BITMAP_BASE])) << 11;
-			u32 const address = (base + row.offset + left) & 0x07ffffff;
-			u32 const bytes = (width * (BIT(mode, 1, 3) + 1) + 7) / 8;
-			count(address, std::min(right - left, bytes), address >= 0x8000);
+			auto const window = bitmap_source();
+			u32 const address = (window.base + row.offset) & 0x07ffffff;
+			count(address, window.fetch_bytes, address >= 0x8000);
 		}
 	}
 	return result;
@@ -1003,7 +995,7 @@ void xavix_video_device::draw_tile_line(const rectangle &cliprect, const tile_da
 					int const phase = -regs[TILEMAP_SCROLL_X] & mask;
 					return std::min((x + phase) | mask, TILEMAP_WRAP_WIDTH - 1);
 				};
-				if (fetch_end(m_tilemap1_regs) <= fetch_end(m_tilemap2_regs))
+				if (fetch_end(m_tilemap_regs[0]) <= fetch_end(m_tilemap_regs[1]))
 					continue;
 			}
 			pen_line[destination] = pen;
@@ -1140,32 +1132,47 @@ void superxavix_video_device::update_bitmap_rows(int scanline)
 	m_bitmap_vertical_gate = row.enabled;
 }
 
+auto superxavix_video_device::bitmap_source() const -> bitmap_window
+{
+	auto const edge = [this] (u32 offset) { return get_u16le(&m_bitmap_params[offset]) & 0x03ff; };
+	int const left = edge(BITMAP_LEFT);
+	int const width = std::max(0, edge(BITMAP_RIGHT) - left);
+	int const address_left = edge(BITMAP_ADDRESS_LEFT);
+	int const available = std::max(0, edge(BITMAP_ADDRESS_RIGHT) - address_left);
+	int const bpp = BIT(m_bitmap_params[BITMAP_CTRL], 1, 3) + 1;
+
+	// xavgolf and anpanmdx use bases beyond the normal 24-bit data window.
+	// For equal or reversed source bounds the renderer uses the full
+	// display width, while the bus estimate reserves no bytes.
+	return {
+		.base = (u32(get_u16le(&m_bitmap_params[BITMAP_BASE])) << 11) + address_left,
+		.left = left,
+		.bits_per_pixel = bpp,
+		.pixels = available ? std::min(width, available * 8 / bpp) : width,
+		.fetch_bytes = u32(std::min(available, (width * bpp + 7) / 8))
+	};
+}
+
 void superxavix_video_device::mix_bitmap_layer(screen_device &screen, const rectangle &cliprect)
 {
-	auto const parameter = [this] (u32 offset) { return get_u16le(&m_bitmap_params[offset]); };
-
 	u8 const mode = m_bitmap_params[BITMAP_CTRL];
 	if (!BIT(mode, 0))
 		return;
 
-	int const left = parameter(BITMAP_LEFT) & 0x03ff;
-	int const right = parameter(BITMAP_RIGHT) & 0x03ff;
-	if (right <= left)
+	auto const window = bitmap_source();
+	int const source_width = window.pixels;
+	if (!source_width)
 		return;
 
-	u32 const address_left = parameter(BITMAP_ADDRESS_LEFT) & 0x03ff;
-	u32 const address_right = parameter(BITMAP_ADDRESS_RIGHT) & 0x03ff;
-	// xavgolf and anpanmdx use bitmap bases beyond the normal 24-bit data window.
-	u32 const base = u32(parameter(BITMAP_BASE)) << 11;
 	u8 const resolution = m_bitmap_params[BITMAP_RESOLUTION];
-	int const bits_per_pixel = ((mode & 0x0e) >> 1) + 1;
+	int const bits_per_pixel = window.bits_per_pixel;
 	int const priority = mode >> 4;
 	int const pixel_clocks = (resolution >> 4) + 1;
 	int const horizontal_origin = get_u16le(&m_video_timing_regs[TIMING_FIELD_LEFT]) + output_sample_phase_clocks();
 	int const fine_clocks = resolution & 0x0f;
 	// The horizontal gate and colour latch add two bitmap pixel periods.
 	int const delay_clocks = BITMAP_OUTPUT_DELAY_PIXELS * pixel_clocks;
-	int const first_clock = fine_clocks + left * pixel_clocks + delay_clocks - horizontal_origin;
+	int const first_clock = fine_clocks + window.left * pixel_clocks + delay_clocks - horizontal_origin;
 	int const origin_x = aligned_output_position(first_clock, STREAM_ORIGIN_ALIGNMENT_CLOCKS, OUTPUT_PIXEL_CLOCKS);
 	// Pixel edges use the finer mode-dependent grid; the stream origin uses
 	// the same eight-clock boundary in both modes.
@@ -1175,13 +1182,6 @@ void superxavix_video_device::mix_bitmap_layer(screen_device &screen, const rect
 		return ((clocks + alignment_clocks - 1) & -alignment_clocks) / OUTPUT_PIXEL_CLOCKS;
 	};
 	int const origin_delta = origin_x - output_position(first_clock);
-
-	int source_width = right - left;
-	// The source window can be shorter than the display window.
-	if (address_right > address_left)
-		source_width = std::min(source_width, int((address_right - address_left) * 8 / bits_per_pixel));
-	if (!source_width)
-		return;
 
 	// Count pixel starts up to each edge by rounding it back to the sample grid.
 	auto const pixel_starts = [alignment_clocks, origin_delta, first_clock, pixel_clocks] (int edge)
@@ -1206,7 +1206,7 @@ void superxavix_video_device::mix_bitmap_layer(screen_device &screen, const rect
 		bitmap_row const &row = (scanline <= m_bitmap_scanline) ? m_bitmap_rows[scanline] : preview;
 		if (!row.enabled)
 			continue;
-		packed_reader pixels(m_bitmap_read_cb, base + row.offset + address_left);
+		packed_reader pixels(m_bitmap_read_cb, window.base + row.offset);
 		if (first_pixel)
 			pixels.skip(first_pixel * bits_per_pixel);
 
