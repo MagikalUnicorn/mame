@@ -63,6 +63,7 @@
 #include "xavix_power.h"
 
 #include "sound/beep.h"
+#include "sound/flt_rc.h"
 
 #include "softlist_dev.h"
 
@@ -2500,7 +2501,7 @@ u8 xavix_ekara_state::ekara_bus_r(offs_t offset)
 	return m_cartslot->read_aux(offset & 0x7fffff, m_soc->external_bus_data());
 }
 
-void xavix_ekara_state::xavix_ekara(machine_config &config)
+void xavix_ekara_state::xavix_ekara_base(machine_config &config)
 {
 	xavix_cart(config);
 	m_soc->set_data_address_mask(0xffffff);
@@ -2512,6 +2513,23 @@ void xavix_ekara_state::xavix_ekara(machine_config &config)
 	m_has_segment_display = true;
 	configure_power_hold(config);
 	config.set_default_layout(layout_ekara);
+}
+
+void xavix_ekara_state::xavix_ekara(machine_config &config)
+{
+	xavix_ekara_base(config);
+
+	// Approximate the 74HCU04 output stages using the feedback networks
+	// measured on the PAL handset (R34/C33 and R36/C29).
+	m_soc->reset_routes();
+
+	filter_rc_device &lowpass_l(FILTER_RC(config, "lowpass_l"));
+	m_soc->add_route(0, lowpass_l, 1.0);
+	lowpass_l.set_lowpass(RES_K(4.7), CAP_N(7.5)).add_route(0, "speaker", 1.0, 0);
+
+	filter_rc_device &lowpass_r(FILTER_RC(config, "lowpass_r"));
+	m_soc->add_route(1, lowpass_r, 1.0);
+	lowpass_r.set_lowpass(RES_K(4.7), CAP_N(7.5)).add_route(0, "speaker", 1.0, 1);
 }
 
 void xavix_ekara_state::xavixp_ekara(machine_config &config)
@@ -5625,11 +5643,11 @@ CONS( 2002,  ekaras,    ekara,    0, xavix_ekara,         ekara,     xavix_ekara
 // the Korean i-singer release from Sonokong has a unique bios and different data resources, meaning carts are not fully compatible between it and e-kara
 CONS( 2000,  isinger,   ekara,    0, xavix_isinger,       ekara,     xavix_ekara_state,            empty_init,  "Sonokong / SSD Company Ltd. / D-Gate", "i-Singer (Korea)", 0 )
 // the 'e-kara pro headset' has 3 songs built in for the US release.  The Japanese release of this appears to be called 'e-kara H.S.' and it is unclear if it also has built in songs.  The Canadian box says 'cartridge contains' instead of 'songs included' but is likely a printing error.
-CONS( 2002,  ekaraphs,  ekara,    0, xavix_ekara,         ekara,     xavix_ekara_state,            empty_init,  "Takara / SSD Company Ltd.", "e-kara Pro Headset (US, includes 3 songs)", 0 )
+CONS( 2002,  ekaraphs,  ekara,    0, xavix_ekara_base,    ekara,     xavix_ekara_state,            empty_init,  "Takara / SSD Company Ltd.", "e-kara Pro Headset (US, includes 3 songs)", 0 )
 // e-pitch uses the Japanese e-kara BIOS with a six-button matrix.
 CONS( 2003,  epitch,    0,        0, xavix_epitch,        epitch,    xavix_ekara_state,            empty_init,  "Takara / SSD Company Ltd.", "e-pitch (Japan)", MACHINE_NOT_WORKING ) // shows Japanese message without cart
 // e-kara mix was another unit that allowed you to connect to a PC, unlike e-kara web it also functions as a regular device
-CONS( 200?,  ekaramix,  0,        0, xavix_ekara,         ekara,     xavix_ekara_state,            empty_init,  "Takara / SSD Company Ltd.", "e-kara Mix (Japan)", MACHINE_NOT_WORKING )
+CONS( 200?,  ekaramix,  0,        0, xavix_ekara_base,    ekara,     xavix_ekara_state,            empty_init,  "Takara / SSD Company Ltd.", "e-kara Mix (Japan)", MACHINE_NOT_WORKING )
 
 // ダンスダンスレボリューション　ふぁみマット
 CONS( 2001,  ddrfammt,  0,        0, xavix_ddrfammt,      ddrfammt,  xavix_cart_state,             empty_init,  "Takara / Konami / SSD Company Ltd.", "Dance Dance Revolution Family Mat (Japan)", 0 )

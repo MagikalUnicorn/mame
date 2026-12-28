@@ -239,6 +239,7 @@ public:
 		m_matrix_select(0)
 	{ }
 
+	void xavix_ekara_base(machine_config &config) ATTR_COLD;
 	void xavix_ekara(machine_config &config) ATTR_COLD;
 	void xavixp_ekara(machine_config &config) ATTR_COLD;
 	void xavix_isinger(machine_config &config) ATTR_COLD;
