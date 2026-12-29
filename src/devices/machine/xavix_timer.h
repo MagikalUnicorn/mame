@@ -45,12 +45,12 @@ private:
 	u32 prescaler_phase() const;
 	u32 clocks_to_tick() const;
 	u64 current_clock() const;
-	u8 access_phase();
+	u8 access_phase(read_or_write access);
 	u64 terminal_clock() const;
 	u32 terminal_ticks(u8 count) const;
 	void advance_ticks(u8 &control, u8 &count, u64 ticks) const;
 	counter_state current_counter(u64 now) const;
-	void synchronize(u8 phase);
+	void synchronize(u8 phase, bool notify_irq = true);
 	void update_irq(u64 elapsed_clocks = 0);
 	void schedule_timer(u8 phase);
 	TIMER_CALLBACK_MEMBER(timer_expired);
