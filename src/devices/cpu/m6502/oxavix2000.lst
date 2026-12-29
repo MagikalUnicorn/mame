@@ -803,7 +803,7 @@ brk_xav_imp
 		read_pc();
 		m_PC++;
 	}
-	write_codebank_stack(m_SP, m_codebank);
+	write_stack(m_SP, m_codebank);
 	set_codebank(0x00);
 	dec_codebank_stack_pointer();
 	write_stack(m_SP, m_PC >> 8);
@@ -872,7 +872,7 @@ rti_xav_imp
 	inc_SP();
 	m_PC = set_h(m_PC, read_stack(m_SP));
 	inc_codebank_stack_pointer();
-	m_TMP2 = read_codebank_stack(m_SP);
+	m_TMP2 = read_stack(m_SP);
 	set_codebank(m_TMP2);
 	prefetch();
 

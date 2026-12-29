@@ -81,6 +81,55 @@ void superxavix_device::execute_run()
 	m_cycle_end = 0;
 }
 
+void superxavix_device::execute_set_input(int inputnum, int state)
+{
+	if (inputnum == IRQ_LINE || inputnum == NMI_LINE)
+	{
+		// Preserve both preceding clocks even if a pulse ends on the poll clock.
+		u64 const now = total_cycles();
+		if (now != m_interrupt_change_cycle)
+		{
+			m_interrupt_history[0] = (now - m_interrupt_change_cycle == 1) ? m_interrupt_history[1] : interrupt_lines();
+			m_interrupt_history[1] = interrupt_lines();
+			m_interrupt_change_cycle = now;
+		}
+	}
+
+	// SuperXaviX detects NMI edges between opcode polls.
+	if (inputnum == NMI_LINE)
+		m_nmi_state = state == ASSERT_LINE;
+	else
+		xavix2000_device::execute_set_input(inputnum, state);
+}
+
+void superxavix_device::set_status_with_irq_delay(u8 status)
+{
+	m_irq_mask_delay = ((m_P ^ status) & F_I) ? 2 : 0;
+	m_P = status;
+}
+
+void superxavix_device::prefetch_end()
+{
+	// The CPU registers both inputs one clock before accepting the opcode.
+	// At the end of the fetch, that sample is two clocks old.
+	u64 const age = active_cycle() - m_interrupt_change_cycle;
+	u8 const lines = (age < 2) ? m_interrupt_history[age] : interrupt_lines();
+	m_irq_sampled = BIT(lines, 0);
+	m_nmi_sampled = BIT(lines, 1) && !m_polled_nmi;
+	m_polled_nmi = BIT(lines, 1);
+
+	// CLI, SEI and PLP change the interrupt mask after the first step
+	// of the following instruction. A single-step instruction polls the old mask.
+	bool const masked = bool(m_P & F_I) != bool(m_irq_mask_delay);
+	prefetch_end_noirq();
+	if (!m_inhibit_interrupts && (m_nmi_sampled || (m_irq_sampled && !masked)))
+	{
+		m_irq_taken = true;
+		m_IR = 0x00;
+		m_PC = m_NPC;
+	}
+}
+
 inline bool superxavix_device::sync_events()
 {
 	if (m_local_events && m_icount > 0 && m_next_event <= m_clock_end - m_icount)
@@ -133,6 +182,10 @@ void superxavix_device::device_start()
 	save_item(NAME(m_access_data));
 	save_item(NAME(m_access_started));
 	save_item(NAME(m_operand));
+	save_item(NAME(m_interrupt_change_cycle));
+	save_item(NAME(m_interrupt_history));
+	save_item(NAME(m_polled_nmi));
+	save_item(NAME(m_irq_mask_delay));
 	start_drc();
 }
 
@@ -142,6 +195,10 @@ void superxavix_device::device_reset()
 	m_A = m_X = m_Y = 0;
 	m_SP = 0x100;
 	m_P &= ~F_B;
+	m_interrupt_change_cycle = 0;
+	m_interrupt_history[0] = m_interrupt_history[1] = 0;
+	m_polled_nmi = false;
+	m_irq_mask_delay = 0;
 	m_instruction_tag = m_data_tag = 0;
 	std::fill(std::begin(m_instruction_cache), std::end(m_instruction_cache), 0);
 	std::fill(std::begin(m_data_cache), std::end(m_data_cache), 0);
@@ -410,6 +467,8 @@ u8 superxavix_device::memory_access(u32 address, access_kind kind, u8 data)
 	bool const internal = !xavix_bus_timing::external_access(address);
 	if (m_access_kind == access_kind::NONE)
 	{
+		if (m_irq_mask_delay)
+			--m_irq_mask_delay;
 		m_access_kind = kind;
 		m_access_address = address;
 		m_access_data = data;

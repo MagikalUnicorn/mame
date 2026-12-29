@@ -8,8 +8,8 @@
     are acknowledged by their owning peripherals.
 
     TODO:
-    - Verify whether vector enable bits 1-7 and IRQ summary bits 0-1
-      also float on later generations.
+    - Check the unused vector enable and IRQ summary bits on XaviX2000.
+      They float on original XaviX and read as zero on SuperXaviX.
 
 ***************************************************************************/
 

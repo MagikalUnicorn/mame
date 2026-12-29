@@ -227,10 +227,8 @@ protected:
 	void set_databank(uint8_t bank);
 	uint8_t databank();
 
-	void write_codebank_stack(uint32_t addr, uint8_t data);
 	void dec_codebank_stack_pointer();
 	void inc_codebank_stack_pointer();
-	uint8_t read_codebank_stack(uint32_t addr);
 
 	uint8_t read_stack(uint32_t addr);
 	void write_stack(uint32_t addr, uint8_t val);

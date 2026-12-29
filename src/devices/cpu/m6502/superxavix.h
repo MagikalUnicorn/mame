@@ -34,6 +34,8 @@ protected:
 	virtual void device_start() override ATTR_COLD;
 	virtual void device_reset() override ATTR_COLD;
 	virtual void execute_run() override;
+	virtual void execute_set_input(int inputnum, int state) override;
+	virtual void prefetch_end() override;
 	virtual u32 execute_max_cycles() const noexcept override;
 	virtual void do_exec_full() override;
 	virtual void do_exec_partial() override;
@@ -113,6 +115,8 @@ private:
 
 	enum access_kind : u8 { NONE, INSTRUCTION, DATA, WRITE };
 
+	u8 interrupt_lines() const { return (m_nmi_state ? 2 : 0) | (m_irq_state ? 1 : 0); }
+	void set_status_with_irq_delay(u8 status);
 	u8 read_vector(bool nmi, bool low);
 	void read_idle() { read_idle(code_address(m_PC)); }
 	void read_idle(u32 address);
@@ -146,6 +150,11 @@ private:
 	u64 m_clock_end;
 	u64 m_cycle_end;
 	bool m_local_events;
+
+	u64 m_interrupt_change_cycle;
+	u8 m_interrupt_history[2];
+	bool m_polled_nmi;
+	u8 m_irq_mask_delay;
 
 	device_delegate<u8 (offs_t)> m_memory_control_cb;
 	device_delegate<bool (u64 now)> m_internal_grant_cb;

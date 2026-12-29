@@ -653,7 +653,8 @@ bool superxavix_device::execute_block()
 {
 	if (m_NPC < 0x100 || m_NPC >= 0x3ffc || m_codebank >= 0x80 || m_icount <= 4
 			|| m_inst_state != m_IR || m_PC != m_NPC + 1 || m_inst_substate || m_sync
-			|| m_irq_state || m_apu_irq_state || m_irq_sampled || m_irq_taken || m_nmi_sampled || m_nmi_pending || m_inhibit_interrupts
+			|| m_irq_mask_delay || m_irq_state || m_apu_irq_state || m_irq_sampled || m_irq_taken || m_inhibit_interrupts
+			|| m_nmi_sampled || (m_nmi_state != m_polled_nmi)
 			|| !m_rdy_state || !m_sync_w.isunset()
 			|| m_bus_kind != access_kind::NONE || m_access_kind != access_kind::NONE || m_data_lanes || m_data_valid)
 		return false;

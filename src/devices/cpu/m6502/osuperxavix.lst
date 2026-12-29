@@ -3,14 +3,12 @@
 # SuperXaviX instruction timing and memory access sequences
 
 brk_xav_imp
-	m_interrupt_is_nmi = m_irq_taken && m_nmi_pending;
-	if (m_interrupt_is_nmi)
-		m_nmi_pending = false;
+	m_interrupt_is_nmi = m_irq_taken && m_nmi_sampled;
 	read_pc();
 	if (!m_irq_taken)
 		m_PC++;
 	m_TMP = read_vector(m_interrupt_is_nmi, true);
-	write_codebank_stack(m_SP, m_codebank);
+	write_stack(m_SP, m_codebank);
 	set_codebank(0x00);
 	dec_codebank_stack_pointer();
 	write_stack(m_SP, m_PC >> 8);
@@ -318,7 +316,7 @@ callf_xa3
 	m_PC++;
 	m_TMP = read_pc();
 	m_PC++;
-	write_codebank_stack(m_SP, m_codebank);
+	write_stack(m_SP, m_codebank);
 	dec_codebank_stack_pointer();
 	write_stack(m_SP, m_PC >> 8);
 	dec_SP();
@@ -371,7 +369,7 @@ plp_xav_imp
 	inc_SP();
 	m_TMP = read_stack(m_SP) | F_E;
 	prefetch_end();
-	m_P = m_TMP;
+	set_status_with_irq_delay(m_TMP);
 
 rol_acc
 	m_A = do_rol(m_A);
@@ -558,7 +556,7 @@ rti_xav_imp
 	inc_SP();
 	m_PC = set_h(m_PC, read_stack(m_SP));
 	inc_codebank_stack_pointer();
-	m_TMP2 = read_codebank_stack(m_SP);
+	m_TMP2 = read_stack(m_SP);
 	set_codebank(m_TMP2);
 	prefetch();
 
@@ -716,7 +714,7 @@ eorpb_imp
 
 cli_imp
 	prefetch();
-	m_P &= ~F_I;
+	set_status_with_irq_delay(m_P & ~F_I);
 
 eor_aby
 	m_TMP = read_pc();
@@ -914,7 +912,7 @@ adcpb_imp
 
 sei_imp
 	prefetch();
-	m_P |= F_I;
+	set_status_with_irq_delay(m_P | F_I);
 
 adc_nd_aby
 	m_TMP = read_pc();
@@ -972,7 +970,7 @@ retf_imp
 	inc_SP();
 	m_PC = set_h(m_PC, read_stack(m_SP));
 	inc_codebank_stack_pointer();
-	m_TMP2 = read_codebank_stack(m_SP);
+	m_TMP2 = read_stack(m_SP);
 	set_codebank(m_TMP2);
 	m_PC++;
 	prefetch();

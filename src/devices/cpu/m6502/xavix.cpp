@@ -145,18 +145,6 @@ u32 xavix_device::execute_max_cycles() const noexcept
 	return m6502_device::execute_max_cycles() * cycles;
 }
 
-void xavix_device::write_codebank_stack(uint32_t addr, uint8_t data)
-{
-	if (m_use_separate_codebank_stack)
-	{
-		m_codebank_stack[m_codebank_stack_pointer] = data;
-	}
-	else
-	{
-		write_stack(addr, data);
-	}
-}
-
 void xavix_device::dec_codebank_stack_pointer()
 {
 	if (m_use_separate_codebank_stack)
@@ -180,20 +168,6 @@ void xavix_device::inc_codebank_stack_pointer()
 		inc_SP();
 	}
 }
-
-uint8_t xavix_device::read_codebank_stack(uint32_t addr)
-{
-	if (m_use_separate_codebank_stack)
-	{
-		return m_codebank_stack[m_codebank_stack_pointer];
-	}
-	else
-	{
-		return read_stack(addr);
-	}
-}
-
-
 
 uint8_t xavix_device::read_banked_data(uint32_t addr)
 {
