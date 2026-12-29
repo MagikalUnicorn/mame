@@ -71,25 +71,27 @@ xavix_soc_device_base::xavix_soc_device_base(const machine_config &mconfig, devi
 }
 
 template <typename Bus>
-xavix_soc_bus_device_base<Bus>::xavix_soc_bus_device_base(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, u32 clock)
+xavix_two_area_soc_device_base<Bus>::xavix_two_area_soc_device_base(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, u32 clock, u8 access_mask)
 	: xavix_soc_device_base(mconfig, type, tag, owner, clock)
 	, m_bus(*this, "bus")
+	, m_access_mask(access_mask)
 {
 }
 
 xavix_soc_device::xavix_soc_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock)
-	: xavix_soc_bus_device_base(mconfig, XAVIX_SOC, tag, owner, clock)
+	: xavix_two_area_soc_device_base(mconfig, XAVIX_SOC, tag, owner, clock, 0x07)
 	, m_reading_sound(false)
 {
 }
 
 xavix2000_soc_device::xavix2000_soc_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock)
-	: xavix_soc_bus_device_base(mconfig, XAVIX2000_SOC, tag, owner, clock)
+	: xavix_two_area_soc_device_base(mconfig, XAVIX2000_SOC, tag, owner, clock, 0xff)
 {
 }
 
 superxavix_soc_device::superxavix_soc_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock)
-	: xavix_soc_bus_device_base(mconfig, SUPERXAVIX_SOC, tag, owner, clock)
+	: xavix_soc_device_base(mconfig, SUPERXAVIX_SOC, tag, owner, clock)
+	, m_bus(*this, "bus")
 	, m_pio(*this, "pio")
 	, m_plotter(*this, "plotter")
 	, m_wakeup(nullptr)
@@ -119,7 +121,8 @@ void xavix_soc_device_base::xavix_extbus_map(address_map &map)
 		map(0x000000, 0xffffff).m(m_external_map_device, m_external_map);
 }
 
-void xavix_soc_device_base::common_lowbus_map(address_map &map)
+template <typename Bus>
+void xavix_soc_device_base::common_lowbus_map(address_map &map, required_device<Bus> &bus)
 {
 	// Video registers
 	map(0x0000, 0x7fff).m(m_video, FUNC(xavix_video_device::map));
@@ -134,10 +137,8 @@ void xavix_soc_device_base::common_lowbus_map(address_map &map)
 	// Sound registers
 	map(0x7400, 0x75ff).m(m_sound, FUNC(xavix_sound_device::map));
 
-	// External-bus control
-	map(0x7900, 0x7900).rw(FUNC(xavix_soc_device_base::rom_access_ctrl_r), FUNC(xavix_soc_device_base::rom_access_ctrl_w));
-	map(0x7901, 0x7901).rw(FUNC(xavix_soc_device_base::ram_access_ctrl_r), FUNC(xavix_soc_device_base::ram_access_ctrl_w));
-	map(0x7902, 0x7902).rw(FUNC(xavix_soc_device_base::external_map_ctrl_r), FUNC(xavix_soc_device_base::external_map_ctrl_w));
+	// Internal- and external-bus arbitration
+	map(0x7800, 0x7888).m(bus, FUNC(xavix_bus_device_base::map));
 
 	// General DMA
 	map(0x7980, 0x7988).m(m_dma, FUNC(xavix_dma_device::map));
@@ -173,17 +174,15 @@ void xavix_soc_device_base::common_lowbus_map(address_map &map)
 }
 
 template <typename Bus>
-void xavix_soc_bus_device_base<Bus>::xavix_lowbus_map(address_map &map)
+void xavix_two_area_soc_device_base<Bus>::xavix_lowbus_map(address_map &map)
 {
-	common_lowbus_map(map);
-
-	// Internal- and external-bus arbitration
-	map(0x7800, 0x7888).m(m_bus, FUNC(xavix_bus_device_base::map));
+	common_lowbus_map(map, m_bus);
+	map(0x7900, 0x7902).rw(FUNC(xavix_two_area_soc_device_base::external_control_r), FUNC(xavix_two_area_soc_device_base::external_control_w));
 }
 
 void superxavix_soc_device::superxavix_lowbus_map(address_map &map)
 {
-	xavix_lowbus_map(map);
+	common_lowbus_map(map, m_bus);
 
 	// Bitmap plotter
 	map(0x6f60, 0x6f67).m(m_plotter, FUNC(superxavix_plotter_device::map));
@@ -379,9 +378,6 @@ void xavix_soc_device_base::device_start()
 	m_power_off_cb.resolve_safe();
 	m_watchdog_timer = timer_alloc(FUNC(xavix_soc_device_base::watchdog_expired), this);
 
-	save_item(NAME(m_rom_access_ctrl));
-	save_item(NAME(m_ram_access_ctrl));
-	save_item(NAME(m_external_map_ctrl));
 	save_item(NAME(m_sleep_ctrl));
 	save_item(NAME(m_power_ctrl));
 	save_item(NAME(m_watchdog_port_mode));
@@ -390,9 +386,16 @@ void xavix_soc_device_base::device_start()
 	save_item(NAME(m_watchdog_last_expiry));
 }
 
-void xavix_soc_device::device_start()
+template <typename Bus>
+void xavix_two_area_soc_device_base<Bus>::device_start()
 {
 	xavix_soc_device_base::device_start();
+	save_item(NAME(m_external_control));
+}
+
+void xavix_soc_device::device_start()
+{
+	xavix_two_area_soc_device_base::device_start();
 	save_item(NAME(m_external_data));
 	save_item(NAME(m_cpu_data));
 }
@@ -411,9 +414,6 @@ void superxavix_soc_device::device_start()
 
 void xavix_soc_device_base::device_reset()
 {
-	m_rom_access_ctrl = 0;
-	m_ram_access_ctrl = 0;
-	m_external_map_ctrl = 0;
 	m_sleep_ctrl = 0;
 	m_power_ctrl = 0;
 	m_watchdog_port_mode = true;
@@ -421,14 +421,22 @@ void xavix_soc_device_base::device_reset()
 	m_watchdog_time = machine().time();
 	m_watchdog_last_expiry = attotime::never;
 	schedule_watchdog();
-	refresh_external_bus_ctrl();
+}
+
+template <typename Bus>
+void xavix_two_area_soc_device_base<Bus>::device_reset()
+{
+	xavix_soc_device_base::device_reset();
+	m_external_control.fill(0);
+	for (u32 index = 0; index < m_external_control.size(); ++index)
+		external_control_changed(index, m_external_control[index]);
 }
 
 void xavix_soc_device::device_reset()
 {
 	m_external_data = 0xff;
 	m_cpu_data = 0;
-	xavix_soc_device_base::device_reset();
+	xavix_two_area_soc_device_base::device_reset();
 }
 
 void superxavix_soc_device::device_reset()
@@ -648,7 +656,7 @@ u8 xavix_soc_device::external_bus_data()
 {
 	// The unselected cartridge window is in area B. Sound reads
 	// already reserve their own bus time at the sample clock.
-	u8 const clocks = m_reading_sound ? 0 : xavix_bus_timing::from_access_code(ram_access_ctrl_r()).access_clocks();
+	u8 const clocks = m_reading_sound ? 0 : area_access_clocks(1);
 	return m_bus->undriven_r(m_external_data, clocks);
 }
 
@@ -710,68 +718,40 @@ u32 xavix_soc_device_base::screen_update(screen_device &screen, bitmap_rgb32 &bi
 //  Memory Access Control
 //-------------------------------------------------
 
-u8 xavix_soc_device_base::external_select_bit() const
+template <typename Bus>
+u8 xavix_two_area_soc_device_base<Bus>::external_select_bit() const
 {
-	return xavix_bus_timing::region_select_bit(m_external_map_ctrl);
+	return xavix_bus_timing::region_select_bit(m_external_control[2]);
 }
 
-u8 xavix_soc_device_base::external_access_clocks(offs_t address)
+template <typename Bus>
+u8 xavix_two_area_soc_device_base<Bus>::area_access_clocks(u8 area) const
 {
-	if (!xavix_bus_timing::external_access(address))
-		return 0;
+	return xavix_bus_timing::from_access_code(m_external_control[area]).access_clocks();
+}
 
+template <typename Bus>
+u8 xavix_two_area_soc_device_base<Bus>::external_access_clocks(offs_t address)
+{
 	// TODO: Investigate loss of video after a read at setting 1 on original XaviX.
-	u8 const region = BIT(address, external_select_bit());
-	return xavix_bus_timing::from_access_code(region ? m_ram_access_ctrl : m_rom_access_ctrl).access_clocks();
+	return xavix_bus_timing::external_access(address) ? area_access_clocks(BIT(address, external_select_bit())) : 0;
 }
 
-u8 xavix_soc_device_base::rom_access_ctrl_r()
+template <typename Bus>
+u8 xavix_two_area_soc_device_base<Bus>::external_control_r(offs_t offset)
 {
-	// Original XaviX reads back only the timing bits. Keep the full writes
-	// for cartridges that use bit 3 of $7901 to select the EEPROM.
-	return type() == XAVIX_SOC ? m_rom_access_ctrl & 0x07 : m_rom_access_ctrl;
+	// Original XaviX reads back only the timing bits of the two access controls.
+	return offset < 2 ? m_external_control[offset] & m_access_mask : m_external_control[offset];
 }
 
-void xavix_soc_device_base::rom_access_ctrl_w(u8 data)
+template <typename Bus>
+void xavix_two_area_soc_device_base<Bus>::external_control_w(offs_t offset, u8 data)
 {
-	LOG("%s: rom_access_ctrl_w %02x\n", machine().describe_context(), data);
-	m_rom_access_ctrl = data;
-	m_external_bus_ctrl_cb(0, data);
-}
-
-u8 xavix_soc_device_base::ram_access_ctrl_r()
-{
-	return type() == XAVIX_SOC ? m_ram_access_ctrl & 0x07 : m_ram_access_ctrl;
-}
-
-void xavix_soc_device_base::ram_access_ctrl_w(u8 data)
-{
-	// TODO: Measure XaviX2000 writes on hardware. With $7901 = $05, repeating STAPB to area B
-	// and two NOPs from internal RAM takes 12 master clocks per sequence if the CPU can
-	// continue during the write, or 15 if it waits for completion.
-	LOG("%s: ram_access_ctrl_w %02x\n", machine().describe_context(), data);
-	m_ram_access_ctrl = data;
-	m_external_bus_ctrl_cb(1, data);
-}
-
-u8 xavix_soc_device_base::external_map_ctrl_r()
-{
-	return m_external_map_ctrl;
-}
-
-void xavix_soc_device_base::external_map_ctrl_w(u8 data)
-{
-	// Popira and Taiko de Popira cartridges use this bank to select between ROM and other peripherals for data-bus accesses.
-	LOG("%s: external_map_ctrl_w %02x\n", machine().describe_context(), data);
-	m_external_map_ctrl = data;
-	m_external_bus_ctrl_cb(2, data);
-}
-
-void xavix_soc_device_base::refresh_external_bus_ctrl()
-{
-	m_external_bus_ctrl_cb(0, m_rom_access_ctrl);
-	m_external_bus_ctrl_cb(1, m_ram_access_ctrl);
-	m_external_bus_ctrl_cb(2, m_external_map_ctrl);
+	// Cartridges see all bits, including the EEPROM select at $7901 bit 3
+	// and the ROM/peripheral selection at $7902 used by the Popira games.
+	LOG("%s: external_control_w %u = %02x\n", machine().describe_context(), offset, data);
+	m_external_control[offset] = data;
+	external_control_changed(offset, data);
 }
 
 //-------------------------------------------------
@@ -812,6 +792,9 @@ u8 xavix_soc_device::cpu_bus_read(u32 address, u8 &data)
 u8 xavix2000_soc_device::cpu_bus_read(u32 address, u8 &)
 {
 	// XaviX2000 timing is still inferred from SuperXaviX.
+	// TODO: Measure XaviX2000 writes on hardware. With $7901 = $05, repeating STAPB to area B
+	// and two NOPs from internal RAM takes 12 master clocks per sequence if the CPU can
+	// continue during the write, or 15 if it waits for completion.
 	u8 const clocks = external_access_clocks(address);
 	return clocks > xavix2000_device::CLOCK_DIVIDER ? clocks - xavix2000_device::CLOCK_DIVIDER : 0;
 }

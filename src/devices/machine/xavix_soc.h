@@ -42,7 +42,7 @@ public:
 	template <typename T> void set_gfx_region(T &&tag) { m_video.lookup()->set_gfx_region(std::forward<T>(tag)); }
 	void set_video_standard(xavix_video_device::video_standard standard) { m_video.lookup()->set_video_standard(standard); }
 	void set_data_address_mask(u32 mask) ATTR_COLD;
-	u8 external_select_bit() const;
+	virtual u8 external_select_bit() const = 0;
 	virtual u8 external_bus_data();
 	template <typename... T> void set_external_code_read_callback(T &&... args) { m_external_code_read_cb.set(std::forward<T>(args)...); }
 	template <typename... T> void set_external_data_read_callback(T &&... args) { m_external_data_read_cb.set(std::forward<T>(args)...); }
@@ -87,10 +87,9 @@ protected:
 
 	void legacy_program_map(address_map &map) ATTR_COLD;
 	void program_map(address_map &map) ATTR_COLD;
-	void common_lowbus_map(address_map &map) ATTR_COLD;
+	template <typename Bus> void common_lowbus_map(address_map &map, required_device<Bus> &bus) ATTR_COLD;
+	void external_control_changed(offs_t offset, u8 data) { m_external_bus_ctrl_cb(offset, data); }
 	u8 read_external_data(offs_t address) { return m_external_data_read_cb(address); }
-	u8 external_access_clocks(offs_t address);
-	u8 ram_access_ctrl_r();
 	void configure_common(machine_config &config, xavix_generation generation) ATTR_COLD;
 	virtual void configure_io(machine_config &config) ATTR_COLD;
 
@@ -119,12 +118,6 @@ private:
 	TIMER_CALLBACK_MEMBER(reset_changed);
 	u8 lightgun_r(offs_t offset);
 	u8 lightgun2_r(offs_t offset);
-	u8 rom_access_ctrl_r();
-	void rom_access_ctrl_w(u8 data);
-	void ram_access_ctrl_w(u8 data);
-	u8 external_map_ctrl_r();
-	void external_map_ctrl_w(u8 data);
-	void refresh_external_bus_ctrl();
 	u8 sleep_ctrl_r();
 	void sleep_ctrl_w(u8 data);
 	u8 power_status_r();
@@ -152,9 +145,6 @@ private:
 	device_t *m_external_map_device;
 	address_map_constructor m_external_map;
 
-	u8 m_rom_access_ctrl;
-	u8 m_ram_access_ctrl;
-	u8 m_external_map_ctrl;
 	u8 m_sleep_ctrl;
 	u8 m_power_ctrl;
 	bool m_watchdog_port_mode;
@@ -164,18 +154,34 @@ private:
 	emu_timer *m_watchdog_timer;
 };
 
+// XaviX and XaviX2000 share two configurable external memory areas.
 template <typename Bus>
-class xavix_soc_bus_device_base : public xavix_soc_device_base
+class xavix_two_area_soc_device_base : public xavix_soc_device_base
 {
+public:
+	virtual u8 external_select_bit() const override final;
+
 protected:
-	xavix_soc_bus_device_base(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, u32 clock);
+	xavix_two_area_soc_device_base(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, u32 clock, u8 access_mask);
+
+	virtual void device_start() override ATTR_COLD;
+	virtual void device_reset() override ATTR_COLD;
 
 	void xavix_lowbus_map(address_map &map) ATTR_COLD;
+	u8 external_access_clocks(offs_t address);
+	u8 area_access_clocks(u8 area) const;
 
 	required_device<Bus> m_bus;
+
+private:
+	u8 external_control_r(offs_t offset);
+	void external_control_w(offs_t offset, u8 data);
+
+	u8 const m_access_mask;
+	std::array<u8, 3> m_external_control;
 };
 
-class xavix_soc_device : public xavix_soc_bus_device_base<xavix_bus_device>
+class xavix_soc_device : public xavix_two_area_soc_device_base<xavix_bus_device>
 {
 public:
 	xavix_soc_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock);
@@ -200,7 +206,7 @@ private:
 	u8 m_cpu_data;
 };
 
-class xavix2000_soc_device : public xavix_soc_bus_device_base<xavix2000_bus_device>
+class xavix2000_soc_device : public xavix_two_area_soc_device_base<xavix2000_bus_device>
 {
 public:
 	xavix2000_soc_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock);
@@ -213,10 +219,12 @@ private:
 	u8 cpu_bus_read(u32 address, u8 &data);
 };
 
-class superxavix_soc_device : public xavix_soc_bus_device_base<superxavix_bus_device>
+class superxavix_soc_device : public xavix_soc_device_base
 {
 public:
 	superxavix_soc_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock);
+
+	virtual u8 external_select_bit() const override { return 22; }
 	void set_local_scheduling(bool enabled) { m_local_scheduling = enabled; }
 	template <u32 Port> auto pio_input_callback() { return m_pio.lookup()->input_callback<Port>(); }
 	template <u32 Port> auto pio_output_callback() { return m_pio.lookup()->output_callback<Port>(); }
@@ -271,6 +279,7 @@ private:
 	u8 output_clock_r(offs_t offset);
 	void output_clock_w(offs_t offset, u8 data);
 
+	required_device<superxavix_bus_device> m_bus;
 	required_device<superxavix_pio_device> m_pio;
 	required_device<superxavix_plotter_device> m_plotter;
 	emu_timer *m_wakeup;
