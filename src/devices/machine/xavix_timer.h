@@ -16,6 +16,7 @@ public:
 	xavix_timer_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock, xavix_generation generation = xavix_generation::SUPER_XAVIX);
 
 	template <typename... T> void set_irq_callback(T &&... args) { m_irq_cb.set(std::forward<T>(args)...); }
+	auto access_phase_callback() { return m_access_phase_cb.bind(); }
 	void map(address_map &map) ATTR_COLD;
 
 protected:
@@ -44,16 +45,18 @@ private:
 	u32 prescaler_phase() const;
 	u32 clocks_to_tick() const;
 	u64 current_clock() const;
+	u8 access_phase();
 	u64 terminal_clock() const;
 	u32 terminal_ticks(u8 count) const;
 	void advance_ticks(u8 &control, u8 &count, u64 ticks) const;
 	counter_state current_counter(u64 now) const;
-	void synchronize();
+	void synchronize(u8 phase);
 	void update_irq(u64 elapsed_clocks = 0);
-	void schedule_timer();
+	void schedule_timer(u8 phase);
 	TIMER_CALLBACK_MEMBER(timer_expired);
 
 	device_delegate<void (int, u64)> m_irq_cb;
+	devcb_read8 m_access_phase_cb;
 	xavix_generation const m_generation;
 	emu_timer *m_timer;
 	u8 m_ctrl;

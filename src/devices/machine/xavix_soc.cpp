@@ -227,7 +227,8 @@ void xavix_soc_device::device_add_mconfig(machine_config &config)
 		return m_lowbus.read_byte(offset);
 	});
 
-	// The CPU carries partial cycles when an internal access takes four master clocks.
+	// Bus waits can leave the next CPU access partway through a cycle.
+	m_timer->access_phase_callback().set(m_maincpu, FUNC(xavix_device::bus_phase));
 	m_adc->access_phase_callback().set(m_maincpu, FUNC(xavix_device::bus_phase));
 	m_adc->wait_callback().set(m_bus, FUNC(xavix_bus_device::cpu_wait_r));
 	m_math->access_clock_callback().set([this] () { return rounded_master_clocks(*this, machine().time()) + m_maincpu->bus_phase(); });

@@ -29,6 +29,7 @@ DEFINE_DEVICE_TYPE(XAVIX_TIMER, xavix_timer_device, "xavix_timer", "XaviX Genera
 xavix_timer_device::xavix_timer_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock, xavix_generation generation)
 	: device_t(mconfig, XAVIX_TIMER, tag, owner, clock)
 	, m_irq_cb(*this)
+	, m_access_phase_cb(*this, 0)
 	, m_generation(generation)
 {
 }
@@ -106,6 +107,15 @@ u64 xavix_timer_device::current_clock() const
 	return attotime_to_clocks(machine().time());
 }
 
+u8 xavix_timer_device::access_phase()
+{
+	// Only CPU accesses include the partial cycle carried over from bus waits.
+	if (m_generation == xavix_generation::ORIGINAL && machine().scheduler().currently_executing())
+		return m_access_phase_cb();
+
+	return 0;
+}
+
 u64 xavix_timer_device::terminal_clock() const
 {
 	return m_last_clock + clocks_to_tick() + u64(terminal_ticks(m_count) - 1) * divisor();
@@ -162,9 +172,9 @@ void xavix_timer_device::advance_ticks(u8 &control, u8 &count, u64 ticks) const
 	count = m_mode < 2 ? count - ticks : count + ticks;
 }
 
-void xavix_timer_device::synchronize()
+void xavix_timer_device::synchronize(u8 phase)
 {
-	u64 const now = current_clock();
+	u64 const now = current_clock() + phase;
 	if (now <= m_last_clock)
 		return;
 
@@ -184,7 +194,7 @@ void xavix_timer_device::update_irq(u64 elapsed_clocks)
 	m_irq_cb((m_ctrl & 0xc0) == 0xc0, elapsed_clocks);
 }
 
-void xavix_timer_device::schedule_timer()
+void xavix_timer_device::schedule_timer(u8 phase)
 {
 	// Masked and already-pending periods can be advanced arithmetically
 	// on the next register access, without scheduling every counter tick.
@@ -195,8 +205,8 @@ void xavix_timer_device::schedule_timer()
 			// Latch the timer request on the first CPU cycle at or after underflow.
 			// A callback between cycles can otherwise advance COUNT before the
 			// preceding CPU read, making the counter depend on the IRQ enable bit.
-			u64 const clocks = terminal_clock() - current_clock();
-			m_timer->adjust(xavix_device::cpu_cycle_delay(clock(), clocks));
+			u64 const clocks = terminal_clock() - (current_clock() + phase);
+			m_timer->adjust(xavix_device::cpu_cycle_delay(clock(), clocks), phase);
 		}
 		else
 		{
@@ -211,7 +221,7 @@ u8 xavix_timer_device::status_r()
 {
 	if (machine().side_effects_disabled())
 		return current_counter(current_clock()).control;
-	synchronize();
+	synchronize(access_phase());
 	LOGMASKED(LOG_TIMER, "%s: status_r %02x\n", machine().describe_context(), m_ctrl);
 	return m_ctrl;
 }
@@ -219,7 +229,8 @@ u8 xavix_timer_device::status_r()
 void xavix_timer_device::ctrl_w(u8 data)
 {
 	LOGMASKED(LOG_TIMER, "%s: ctrl_w %02x\n", machine().describe_context(), data);
-	synchronize();
+	u8 const phase = access_phase();
+	synchronize(phase);
 
 	bool const start = (m_generation != xavix_generation::ORIGINAL) && !BIT(m_ctrl, 0) && BIT(data, 0);
 	// XaviX2000 CIS firmware restarts mode-0 measurements with Run alone.
@@ -241,7 +252,7 @@ void xavix_timer_device::ctrl_w(u8 data)
 	bool const clear = BIT(data, 7) || (m_generation == xavix_generation::ORIGINAL && !BIT(data, 6));
 	m_ctrl = (clear ? 0 : (m_ctrl & 0x80)) | (data & 0x41);
 	update_irq();
-	schedule_timer();
+	schedule_timer(phase);
 }
 
 u8 xavix_timer_device::reload_r()
@@ -252,10 +263,11 @@ u8 xavix_timer_device::reload_r()
 void xavix_timer_device::reload_w(u8 data)
 {
 	LOGMASKED(LOG_TIMER, "%s: reload_w %02x\n", machine().describe_context(), data);
-	synchronize();
+	u8 const phase = access_phase();
+	synchronize(phase);
 	// A new preset takes effect at the next reload, preserving this interval.
 	m_reload = data;
-	schedule_timer();
+	schedule_timer(phase);
 }
 
 u8 xavix_timer_device::prescaler_r()
@@ -266,7 +278,8 @@ u8 xavix_timer_device::prescaler_r()
 void xavix_timer_device::prescaler_w(u8 data)
 {
 	LOGMASKED(LOG_TIMER, "%s: prescaler_w %02x\n", machine().describe_context(), data);
-	synchronize();
+	u8 const phase = access_phase();
+	synchronize(phase);
 	u8 const divider = data & 0x0f;
 	// Switching from a low tap to a high one is itself a rising edge.
 	if (m_generation == xavix_generation::ORIGINAL && BIT(m_ctrl, 0)
@@ -276,14 +289,14 @@ void xavix_timer_device::prescaler_w(u8 data)
 		update_irq();
 	}
 	m_prescaler = divider;
-	schedule_timer();
+	schedule_timer(phase);
 }
 
 u8 xavix_timer_device::count_r()
 {
 	if (machine().side_effects_disabled())
 		return current_counter(current_clock()).count;
-	synchronize();
+	synchronize(access_phase());
 	return m_count;
 }
 
@@ -294,13 +307,17 @@ u8 xavix_timer_device::mode_r()
 
 void xavix_timer_device::mode_w(u8 data)
 {
-	synchronize();
+	u8 const phase = access_phase();
+	synchronize(phase);
 	m_mode = data & 0x03;
-	schedule_timer();
+	schedule_timer(phase);
 }
 
 TIMER_CALLBACK_MEMBER(xavix_timer_device::timer_expired)
 {
-	synchronize();
-	schedule_timer();
+	// A wait state can move a CPU access back across the scheduled
+	// boundary. Do not advance the counter past that access.
+	u8 const phase = param ? std::min<u8>(param, m_access_phase_cb()) : 0;
+	synchronize(phase);
+	schedule_timer(phase);
 }
