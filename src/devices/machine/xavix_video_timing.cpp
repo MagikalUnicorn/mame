@@ -17,6 +17,8 @@
 #include "emu.h"
 #include "xavix_video.h"
 
+#include "xavix_soc.h"
+
 #include "util/multibyte.h"
 
 #include <algorithm>
@@ -118,7 +120,7 @@ void superxavix_video_device::video_timing_regs_w(offs_t offset, u8 data)
 	if (((offset == TIMING_HORIZONTAL_TOTAL) || (offset == TIMING_FIELD_LEFT)
 			|| (offset == TIMING_FIELD_LEFT + 1) || (offset == TIMING_FIELD_RIGHT)) && (data != m_video_timing_regs[offset]))
 		screen().update_partial(screen().vpos());
-	sync_video_counters();
+	sync_video_counters(read_or_write::WRITE);
 	m_video_timing_regs[offset] = data;
 	if ((offset == TIMING_HORIZONTAL_TOTAL) || (offset == TIMING_HALF_LINES))
 		schedule_picture_irqs();
@@ -130,7 +132,7 @@ void xavix_video_device::reset_video_timing()
 	m_video_counters = {};
 	m_video_counters.picture_x = config.left;
 	m_video_counters.picture_y = (config.top + (config.vertical_period + 2) / 2 - config.vertical_reference - 1) & 0x01ff;
-	m_video_counter_ticks = attotime_to_clocks(machine().time());
+	m_video_counter_ticks = xavix_soc_device_base::rounded_master_clocks(*this, machine().time());
 	schedule_picture_irqs();
 }
 
@@ -278,9 +280,13 @@ void xavix_video_device::advance_counters(counter_config const &config, video_co
 	counters.picture_x = (counters.picture_x + ticks) & 0x0fff;
 }
 
-void xavix_video_device::sync_video_counters()
+void xavix_video_device::sync_video_counters(read_or_write access, bool notify_irq)
 {
-	u64 const ticks = attotime_to_clocks(machine().time());
+	// A SuperXaviX CPU write takes effect after this clock's counter
+	// reloads and comparisons have sampled the old register values.
+	u64 ticks = xavix_soc_device_base::rounded_master_clocks(*this, machine().time());
+	if (type() == SUPERXAVIX_VIDEO && access == read_or_write::WRITE && machine().scheduler().currently_executing())
+		++ticks;
 	if (ticks <= m_video_counter_ticks)
 		return;
 	bool const edge = advance_arena(counter_parameters(), m_video_counters, m_arena, ticks - m_video_counter_ticks);
@@ -288,7 +294,8 @@ void xavix_video_device::sync_video_counters()
 	if (edge && (m_arena_ctrl & ARENA_IRQ_ENABLE) && !m_arena_irq_pending)
 	{
 		m_arena_irq_pending = true;
-		update_video_irq_source();
+		if (notify_irq)
+			update_video_irq_source();
 	}
 }
 
@@ -345,7 +352,7 @@ bool xavix_video_device::advance_arena(counter_config const &config, video_count
 xavix_video_device::picture_event_delays xavix_video_device::predict_picture_delays(u32 events) const
 {
 	counter_config const config = counter_parameters();
-	u64 const now = std::max(m_video_counter_ticks, attotime_to_clocks(machine().time()));
+	u64 const now = std::max(m_video_counter_ticks, xavix_soc_device_base::rounded_master_clocks(*this, machine().time()));
 	video_counters counters = m_video_counters;
 	arena_state arena = m_arena;
 	if (events & PREDICT_ARENA)
@@ -422,12 +429,13 @@ void superxavix_video_device::schedule_picture_irqs()
 	// Reconsider unreachable comparisons at the next field boundary, without
 	// cancelling a comparison that occurs on the boundary itself.
 	m_video_counter_timer->adjust(next.field);
-	if (!m_picture_nmi_timer->enabled() || !m_picture_nmi_timer->remaining().is_zero())
+	attotime const through = clocks_to_attotime(m_video_counter_ticks);
+	if (!m_picture_nmi_timer->enabled() || m_picture_nmi_timer->expire() > through)
 		m_picture_nmi_timer->adjust(next.nmi);
-	if (!m_video_field_timer->enabled() || !m_video_field_timer->remaining().is_zero())
+	if (!m_video_field_timer->enabled() || m_video_field_timer->expire() > through)
 		m_video_field_timer->adjust(next.field);
-	if (!m_raster_irq_timer->enabled() || !m_raster_irq_timer->remaining().is_zero())
-		m_raster_irq_timer->adjust(next.raster, 0);
+	if (!m_raster_irq_timer->enabled() || m_raster_irq_timer->expire() > through)
+		m_raster_irq_timer->adjust(next.raster, m_raster_irq_y[0]);
 	if (!m_arena_irq_timer->enabled() || !m_arena_irq_timer->remaining().is_zero())
 		m_arena_irq_timer->adjust(next.arena);
 }
@@ -445,13 +453,23 @@ TIMER_CALLBACK_MEMBER(superxavix_video_device::picture_nmi)
 	// TODO: Align partial updates with the picture counters rather than the approximate raster origin.
 	update_bitmap_rows(screen().vpos());
 	screen().update_partial(screen().visible_area().bottom());
-	raise_vblank_nmi();
+	// An acknowledged or masked comparison still ends the picture.
+	if (!param)
+		raise_vblank_nmi();
 	m_picture_nmi_timer->adjust(predict_picture_delays(PREDICT_NMI).nmi);
 }
 
-void superxavix_video_device::schedule_raster_irq()
+void superxavix_video_device::schedule_raster_irq(raster_irq_reason reason)
 {
-	m_raster_irq_timer->adjust(predict_picture_delays(PREDICT_RASTER).raster, 0);
+	if (reason == raster_irq_reason::TARGET_WRITE)
+	{
+		// A match sampled on the write clock still fires for the old target,
+		// unless the control write acknowledges or masks it.
+		sync_video_counters(read_or_write::WRITE);
+		if (m_raster_irq_timer->enabled() && m_raster_irq_timer->expire() <= clocks_to_attotime(m_video_counter_ticks))
+			return;
+	}
+	m_raster_irq_timer->adjust(predict_picture_delays(PREDICT_RASTER).raster, m_raster_irq_y[0]);
 }
 
 TIMER_CALLBACK_MEMBER(superxavix_video_device::video_field_start)
@@ -477,7 +495,7 @@ void superxavix_video_device::video_position_regs_w(offs_t offset, u8 data)
 	LOG("%s video_position_regs_w %02x %02x\n", machine().describe_context(), offset, data);
 	if (data != m_video_position_regs[offset])
 		screen().update_partial(screen().vpos());
-	sync_video_counters();
+	sync_video_counters(read_or_write::WRITE);
 	m_video_position_regs[offset] = data;
 	schedule_picture_irqs();
 }
@@ -552,8 +570,48 @@ u8 xavix_video_device::video_ctrl_r()
 	// bits 5 and 4 enable the respective sources. Bits 3-0 read as zero.
 
 	if (!machine().side_effects_disabled())
-		LOGMASKED(LOG_IRQ, "%s: video_ctrl_r %02x\n", machine().describe_context(), m_video_ctrl);
+		LOGMASKED(LOG_IRQ, "%s: display control latch %02x\n", machine().describe_context(), m_video_ctrl);
 	return m_video_ctrl;
+}
+
+u8 superxavix_video_device::video_ctrl_r()
+{
+	// The new enables read back before the pending requests clear.
+	u8 const data = xavix_video_device::video_ctrl_r();
+	return m_video_interrupt_disable_timer->enabled() ? (data & ~m_video_interrupt_disable_timer->param()) : data;
+}
+
+void superxavix_video_device::video_ctrl_w(u8 data)
+{
+	// Comparators sample the previous enables, but an acknowledgement
+	// takes precedence over a match on the same clock.
+	sync_video_counters(read_or_write::WRITE);
+	attotime const through = clocks_to_attotime(m_video_counter_ticks);
+	bool const raster = m_raster_irq_timer->enabled() && m_raster_irq_timer->expire() <= through;
+	bool const picture = m_picture_nmi_timer->enabled() && m_picture_nmi_timer->expire() <= through;
+	if (raster && ((data & VIDEO_RASTER_IRQ_PENDING) || !(m_video_ctrl & VIDEO_RASTER_IRQ_ENABLE)))
+		schedule_raster_irq(raster_irq_reason::REARM);
+	if (picture && ((data & VIDEO_VBLANK_NMI_PENDING) || !(m_video_ctrl & VIDEO_VBLANK_NMI_ENABLE)))
+		m_picture_nmi_timer->set_param(1);
+
+	// Disabling a source without acknowledging it clears the request
+	// one clock later. The CPU can still sample it in that interval.
+	u8 keep = 0;
+	if (!(data & (VIDEO_RASTER_IRQ_ENABLE | VIDEO_RASTER_IRQ_PENDING)) && (raster || (m_video_ctrl & VIDEO_RASTER_IRQ_PENDING)))
+		keep |= m_video_ctrl & VIDEO_RASTER_IRQ_ENABLE;
+	if (!(data & (VIDEO_VBLANK_NMI_ENABLE | VIDEO_VBLANK_NMI_PENDING)) && (picture || (m_video_ctrl & VIDEO_VBLANK_NMI_PENDING)))
+		keep |= m_video_ctrl & VIDEO_VBLANK_NMI_ENABLE;
+	if (keep)
+		m_video_interrupt_disable_timer->adjust(clocks_to_attotime(m_video_counter_ticks + 1) - machine().time(), keep);
+	else if (m_video_interrupt_disable_timer->enabled())
+		m_video_interrupt_disable_timer->enable(false);
+
+	xavix_video_device::video_ctrl_w(data | keep);
+}
+
+TIMER_CALLBACK_MEMBER(superxavix_video_device::disable_video_interrupts)
+{
+	xavix_video_device::video_ctrl_w(m_video_ctrl & (VIDEO_RASTER_IRQ_ENABLE | VIDEO_VBLANK_NMI_ENABLE) & ~param);
 }
 
 void xavix_video_device::video_ctrl_w(u8 data)
@@ -596,40 +654,39 @@ TIMER_CALLBACK_MEMBER(xavix_video_device::raster_irq_gen)
 {
 	if (m_video_ctrl & VIDEO_RASTER_IRQ_ENABLE)
 	{
-		LOGMASKED(LOG_IRQ, "[irq] raster compare beam=%d,%d target=%02x,%02x\n",
-				screen().vpos(), screen().hpos(), m_raster_irq_y[0], m_raster_irq_x[0]);
+		LOGMASKED(LOG_IRQ, "%s: [irq] raster compare beam=%d,%d row=%02x\n",
+				machine().describe_context(), screen().vpos(), screen().hpos(), param);
 		m_video_ctrl |= VIDEO_RASTER_IRQ_PENDING;
 		update_video_irq_source();
 
 		// The comparison uses picture rows, which need not share the screen's
 		// scanline origin. Finish that row before software changes the tilemaps.
-		screen().update_partial(m_raster_irq_y[0] - counter_offset().second + render_offset().second);
+		screen().update_partial(param - counter_offset().second + render_offset().second);
 	}
-	schedule_raster_irq();
+	schedule_raster_irq(raster_irq_reason::REARM);
 }
 
-void xavix_video_device::schedule_raster_irq()
+void xavix_video_device::schedule_raster_irq(raster_irq_reason)
 {
 	auto const [xoffset, yoffset] = counter_offset();
 	int const row = m_raster_irq_y[0] - yoffset;
 	// Off-field comparisons must not wrap to row zero and render the next field during sprite DMA.
 	m_raster_irq_timer->adjust((row >= 0 && row < screen().height())
-			? screen().time_until_pos(row, m_raster_irq_x[0] - xoffset) : attotime::never, 0);
+			? screen().time_until_pos(row, m_raster_irq_x[0] - xoffset) : attotime::never, m_raster_irq_y[0]);
 }
 
 void xavix_video_device::raster_irq_x_w(u8 data)
 {
 	LOG("%s: raster_irq_x_w %02x\n", machine().describe_context(), data);
 	m_raster_irq_x[0] = data;
-	schedule_raster_irq();
+	schedule_raster_irq(raster_irq_reason::TARGET_WRITE);
 }
 
 void xavix_video_device::raster_irq_y_w(u8 data)
 {
 	LOG("%s: raster_irq_y_w %02x\n", machine().describe_context(), data);
 	m_raster_irq_y[0] = data;
-
-	schedule_raster_irq();
+	schedule_raster_irq(raster_irq_reason::TARGET_WRITE);
 }
 
 //-------------------------------------------------
@@ -646,7 +703,7 @@ u8 xavix_video_device::arena_start_r()
 void xavix_video_device::arena_start_w(u8 data)
 {
 	LOG("%s: arena_start_w %02x\n", machine().describe_context(), data);
-	sync_video_counters();
+	sync_video_counters(read_or_write::WRITE);
 	if (data != m_arena_start)
 	{
 		screen().update_partial(screen().vpos());
@@ -665,7 +722,7 @@ u8 xavix_video_device::arena_end_r()
 void xavix_video_device::arena_end_w(u8 data)
 {
 	LOG("%s: arena_end_w %02x\n", machine().describe_context(), data);
-	sync_video_counters();
+	sync_video_counters(read_or_write::WRITE);
 	if (data != m_arena_end)
 	{
 		screen().update_partial(screen().vpos());
@@ -682,7 +739,7 @@ u8 xavix_video_device::arena_ctrl_r()
 	bool pending = m_arena_irq_pending;
 	if (machine().side_effects_disabled())
 	{
-		u64 const ticks = attotime_to_clocks(machine().time());
+		u64 const ticks = xavix_soc_device_base::rounded_master_clocks(*this, machine().time());
 		if (ticks > m_video_counter_ticks)
 			pending |= advance_arena(counter_parameters(), counters, arena, ticks - m_video_counter_ticks) && (m_arena_ctrl & ARENA_IRQ_ENABLE);
 	}
@@ -697,7 +754,7 @@ u8 xavix_video_device::arena_ctrl_r()
 
 void xavix_video_device::arena_ctrl_w(u8 data)
 {
-	sync_video_counters();
+	sync_video_counters(read_or_write::WRITE, false);
 	u8 const control = data & (ARENA_SIDE | ARENA_IRQ_ENABLE);
 	if ((control ^ m_arena_ctrl) & ARENA_SIDE)
 		screen().update_partial(screen().vpos());

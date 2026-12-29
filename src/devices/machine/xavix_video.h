@@ -104,7 +104,9 @@ protected:
 	static constexpr u32 COLOR_EFFECT_NOISE_BITS = 3;
 	static constexpr u32 COLOR_EFFECT_NOISE_LEVELS = 1U << COLOR_EFFECT_NOISE_BITS;
 
+	enum class palette_bank { GRAPHICS = 0, BITMAP = 1 };
 	enum class palette_plane { SH, L };
+	enum class raster_irq_reason { REARM, TARGET_WRITE };
 	enum class noise_mode { SERIAL, PARALLEL };
 
 	enum tilemap_register : u32
@@ -272,6 +274,7 @@ protected:
 	virtual void device_post_load() override ATTR_COLD;
 
 	template <palette_plane Plane> u8 graphics_palram_r(offs_t offset);
+	void init_palette_bank(palette_bank bank) ATTR_COLD;
 	virtual u16 palette_data(int pen) const;
 	virtual void set_palette_data(int pen, u16 data);
 	static u16 replace_pen_lightness(u16 palette_data, u16 lightness);
@@ -298,12 +301,14 @@ protected:
 	void decode_graphics(memory_region *extra_region = nullptr) ATTR_COLD;
 	virtual void mix_bitmap_layer(screen_device &screen, const rectangle &cliprect) { }
 	virtual u8 video_status_r();
+	virtual u8 video_ctrl_r();
+	virtual void video_ctrl_w(u8 data);
 	void update_video_irq_source();
-	virtual void schedule_raster_irq();
+	virtual void schedule_raster_irq(raster_irq_reason reason);
 	void schedule_arena_irq();
 	static u32 counter_interval(counter_config const &config, video_counters const &counters);
 	static void advance_counters(counter_config const &config, video_counters &counters, u64 ticks);
-	void sync_video_counters();
+	void sync_video_counters(read_or_write access = read_or_write::READ, bool notify_irq = true);
 	virtual counter_config counter_parameters() const;
 	virtual void reset_video_timing();
 	void configure_raster(int width, int height, rectangle const &visible, attotime period);
@@ -392,7 +397,7 @@ private:
 	};
 	using tilemap_pair = std::array<tilemap_geometry, 2>;
 
-	void init_graphics_ram() ATTR_COLD;
+	void init_sprite_ram() ATTR_COLD;
 	template <palette_plane Plane> void graphics_palram_w(offs_t offset, u8 data);
 	void drive_bus(u8 data);
 	u8 video_bus_r();
@@ -415,8 +420,6 @@ private:
 	void video_noise_feedback_w(offs_t offset, u8 data);
 	void color_effect_w(offs_t offset, u8 data);
 	u8 video_noise_state_r(offs_t offset);
-	u8 video_ctrl_r();
-	void video_ctrl_w(u8 data);
 	TIMER_CALLBACK_MEMBER(raster_irq_gen);
 	void raster_irq_x_w(u8 data);
 	void raster_irq_y_w(u8 data);
@@ -500,7 +503,7 @@ protected:
 	virtual void raster_end() override;
 	virtual counter_config counter_parameters() const override;
 	virtual void schedule_picture_irqs() override;
-	virtual void schedule_raster_irq() override;
+	virtual void schedule_raster_irq(raster_irq_reason reason) override;
 	virtual auto decode_pixel_layout(u8 flags) const -> pixel_layout override;
 	virtual std::pair<int, int> counter_offset() const override;
 	virtual std::pair<int, int> picture_offset() const override;
@@ -510,6 +513,8 @@ protected:
 	virtual u32 extended_graphics_segment_base(u32 segment) const override;
 	virtual void mix_bitmap_layer(screen_device &screen, const rectangle &cliprect) override;
 	virtual u8 video_status_r() override;
+	virtual u8 video_ctrl_r() override;
+	virtual void video_ctrl_w(u8 data) override;
 
 private:
 	static constexpr int OUTPUT_PIXEL_CLOCKS = 2;
@@ -525,7 +530,6 @@ private:
 	static const std::array<u8, 0x1a> TIMING_NTSC_DEFAULT;
 	static const std::array<u8, 0x1a> TIMING_PAL_DEFAULT;
 
-	enum class palette_bank { GRAPHICS = 0, BITMAP = 1 };
 	enum class palette_component { HUE, SATURATION, LIGHTNESS };
 
 	struct palette_port_state
@@ -597,6 +601,7 @@ private:
 	video_timing calculate_video_timing() const;
 	void apply_video_timing();
 	TIMER_CALLBACK_MEMBER(picture_nmi);
+	TIMER_CALLBACK_MEMBER(disable_video_interrupts);
 	TIMER_CALLBACK_MEMBER(video_field_start);
 	void bitmap_params_w(offs_t offset, u8 data);
 	bitmap_window bitmap_source() const;
@@ -633,6 +638,7 @@ private:
 	video_timing m_video_timing;
 	bitmap_rgb32 m_output_bitmap;
 	emu_timer *m_video_field_timer;
+	emu_timer *m_video_interrupt_disable_timer;
 	bool m_video_field_phase;
 	u8 m_graphics_mode;
 };

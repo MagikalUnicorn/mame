@@ -228,7 +228,7 @@ const gfx_layout xavix_video_device::TILE_16X16_2BPP_LAYOUT =
 	16*16*2
 };
 
-void xavix_video_device::init_graphics_ram()
+void xavix_video_device::init_sprite_ram()
 {
 	// The sprite and palette banks alternate in 64-byte blocks with
 	// opposite biases. X bit 8 shares storage with attribute bit 0.
@@ -240,14 +240,17 @@ void xavix_video_device::init_graphics_ram()
 		else
 			m_spriteram[offset] = ram.byte(BIT(offset, 6) ? 55 : 68);
 	}
+}
 
-	// Only SuperXaviX has a second palette RAM bank for the bitmap layer.
-	int const pens = (type() == SUPERXAVIX_VIDEO) ? 2 * PALETTE_BANK_ENTRIES : PALETTE_BANK_ENTRIES;
-	for (int pen = 0; pen < pens; ++pen)
+void xavix_video_device::init_palette_bank(palette_bank bank)
+{
+	xavix_ram_initializer const ram(machine());
+	int const base = int(bank) * PALETTE_BANK_ENTRIES;
+	for (int pen = 0; pen < PALETTE_BANK_ENTRIES; ++pen)
 	{
 		u8 const sh = ram.byte(BIT(pen, 6) ? 65 : 38);
 		u8 const l = ram.byte(BIT(pen, 6) ? 67 : 33);
-		set_palette_data(pen, sh | (u16(l) << 8));
+		set_palette_data(base + pen, sh | (u16(l) << 8));
 	}
 }
 
@@ -256,7 +259,8 @@ void xavix_video_device::device_start()
 	if (!palette().device().started())
 		throw device_missing_dependencies();
 
-	init_graphics_ram();
+	init_sprite_ram();
+	init_palette_bank(palette_bank::GRAPHICS);
 	decode_graphics();
 	m_video_read_cb.resolve();
 	m_tilemap_enable_cb.resolve_safe();
@@ -329,10 +333,12 @@ void xavix_video_device::device_start()
 void superxavix_video_device::device_start()
 {
 	xavix_video_device::device_start();
+	init_palette_bank(palette_bank::BITMAP);
 	m_graphics_read_cb.resolve();
 	m_bitmap_read_cb.resolve();
 	screen().register_screen_bitmap(m_output_bitmap);
 	m_video_field_timer = timer_alloc(FUNC(superxavix_video_device::video_field_start), this);
+	m_video_interrupt_disable_timer = timer_alloc(FUNC(superxavix_video_device::disable_video_interrupts), this);
 	m_picture_nmi_timer = timer_alloc(FUNC(superxavix_video_device::picture_nmi), this);
 
 	save_item(STRUCT_MEMBER(m_palette_ports, index));
@@ -405,7 +411,7 @@ void xavix_video_device::device_reset()
 	update_video_irq_source();
 	m_nmi_cb(0);
 	reset_video_timing();
-	schedule_raster_irq();
+	schedule_raster_irq(raster_irq_reason::REARM);
 }
 
 void superxavix_video_device::device_reset()
@@ -422,6 +428,7 @@ void superxavix_video_device::device_reset()
 	m_bitmap_rows = {};
 	m_picture_nmi_timer->adjust(attotime::never);
 	m_video_field_timer->adjust(attotime::never);
+	m_video_interrupt_disable_timer->adjust(attotime::never);
 	// Preserve the source-bottom pair at 0x6fba/0x6fbb until its reset behaviour is known.
 	std::fill(&m_bitmap_params[BITMAP_TOP], &m_bitmap_params[BITMAP_ADDRESS_TOP] + 2, 0x00);
 	std::fill(&m_bitmap_params[BITMAP_ADDRESS_LEFT], &m_bitmap_params[BITMAP_CTRL] + 1, 0x00);
@@ -684,7 +691,7 @@ void superxavix_video_device::graphics_mode_w(u8 data)
 	m_graphics_mode = data;
 }
 
-template <superxavix_video_device::palette_bank Bank>
+template <xavix_video_device::palette_bank Bank>
 void superxavix_video_device::palette_index_w(u8 data)
 {
 	auto &port = m_palette_ports[u32(Bank)];
@@ -692,13 +699,13 @@ void superxavix_video_device::palette_index_w(u8 data)
 	port.color_latch = palette_data(u32(Bank) * PALETTE_BANK_ENTRIES + data);
 }
 
-template <superxavix_video_device::palette_bank Bank>
+template <xavix_video_device::palette_bank Bank>
 u8 superxavix_video_device::palette_index_r()
 {
 	return m_palette_ports[u32(Bank)].index;
 }
 
-template <superxavix_video_device::palette_bank Bank, superxavix_video_device::palette_component Component>
+template <xavix_video_device::palette_bank Bank, superxavix_video_device::palette_component Component>
 u8 superxavix_video_device::palette_component_r()
 {
 	u16 const color = m_palette_ports[u32(Bank)].color_latch;
@@ -710,7 +717,7 @@ u8 superxavix_video_device::palette_component_r()
 		return pen_lightness(color) << 2;
 }
 
-template <superxavix_video_device::palette_bank Bank, superxavix_video_device::palette_component Component>
+template <xavix_video_device::palette_bank Bank, superxavix_video_device::palette_component Component>
 void superxavix_video_device::palette_component_w(u8 data)
 {
 	screen().update_partial(screen().vpos());
