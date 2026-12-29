@@ -21,6 +21,7 @@
 #include "xavix_sound.h"
 
 #include "xavix_ram.h"
+
 #include "cpu/m6502/xavix.h"
 
 #include <algorithm>
@@ -77,7 +78,7 @@ device_memory_interface::space_config_vector xavix_sound_device::memory_space_co
 	return { { AS_PROGRAM, &m_descriptor_config } };
 }
 
-void xavix_sound_device::device_start()
+void xavix_sound_device::init_voice_ram()
 {
 	// On original XaviX, the bias alternates every 64 bytes (two registers).
 	// Five of the six blocks measured near 60% or 40% set. The first block
@@ -92,7 +93,11 @@ void xavix_sound_device::device_start()
 		for (u32 voice = 0; voice < VOICE_COUNT; ++voice)
 			voice_register(voice, reg) |= u16(ram.byte(percent)) << 8;
 	}
+}
 
+void xavix_sound_device::device_start()
+{
+	init_voice_ram();
 	space(AS_PROGRAM).cache(m_descriptors);
 	if (uses_bus_grants())
 	{
@@ -437,11 +442,10 @@ void xavix_sound_device::irq_status_w(u8 data)
 	m_irq_status = (m_irq_status & 0xf0) | new_enable;
 	reschedule_tempo_timers();
 
-	// An acknowledgement clears a normal-slot borrow on the clock it
+	// An acknowledgement clears a borrow on the clock it
 	// becomes visible. Preserve any later borrow processed by the stream.
 	u8 clear_mask = data & 0xf0;
-	if ((clear_mask & m_last_tempo_irq) &&
-			(now < m_last_tempo_irq_clock || (now == m_last_tempo_irq_clock && short_control_slot())))
+	if ((clear_mask & m_last_tempo_irq) && (now < m_last_tempo_irq_clock))
 	{
 		m_tempo_irq_was_set = false;
 		clear_mask &= ~m_last_tempo_irq;
@@ -801,7 +805,7 @@ void xavix_sound_device::advance_tempo(u32 voice_index, u32 first, u32 end, u64 
 	if (!short_control_slot())
 	{
 		if (first <= TEMPO_PHASE && end > TEMPO_PHASE)
-			commit_tempo(voice_index, voice.tempo_counter - step, voice.tempo_counter < step, clock);
+			commit_tempo(voice_index, voice.tempo_counter - step, voice.tempo_counter < step, clock, m_rate_divider);
 		if (first <= BEGIN_ENVELOPE_PHASE && end > BEGIN_ENVELOPE_PHASE)
 		{
 			m_control_mode = BIT(voice.envelope_control, 4, 2);
@@ -821,7 +825,7 @@ void xavix_sound_device::advance_tempo(u32 voice_index, u32 first, u32 end, u64 
 			// With a single clock, the counter write uses the following
 			// phase's data and the preceding borrow is still present.
 			if (phase == TEMPO_PHASE)
-				commit_tempo(voice_index, voice.active ? m_control_value : u8(m_envelope_latch), m_control_borrow, clock);
+				commit_tempo(voice_index, voice.active ? m_control_value : u8(m_envelope_latch), m_control_borrow, clock, divider);
 			continue;
 		}
 		if (divider >= 3)
@@ -857,7 +861,7 @@ void xavix_sound_device::advance_tempo(u32 voice_index, u32 first, u32 end, u64 
 			m_control_borrow = m_control_value < m_control_step;
 			m_control_value -= m_control_step;
 			if (phase == TEMPO_PHASE)
-				commit_tempo(voice_index, m_control_value, m_control_borrow, clock);
+				commit_tempo(voice_index, m_control_value, m_control_borrow, clock, divider);
 		}
 		else if (m_control_mode == ENVELOPE_DECAY)
 			m_control_value = decay_pair(m_control_value);
@@ -871,27 +875,23 @@ void xavix_sound_device::advance_tempo(u32 voice_index, u32 first, u32 end, u64 
 	}
 }
 
-void xavix_sound_device::commit_tempo(u32 voice_index, u16 value, bool borrow, u64 clock)
+void xavix_sound_device::commit_tempo(u32 voice_index, u16 value, bool borrow, u64 borrow_clock, u8 slot_divider)
 {
 	u32 const timer = voice_index & (TEMPO_TIMER_COUNT - 1);
-	bool write_counter = BIT(m_irq_status, timer);
-	bool set_pending = write_counter;
-	if (!short_control_slot())
-	{
-		// The counter samples its enable two master clocks before a borrow
-		// becomes visible. The pending flag samples it one clock later.
-		u64 const elapsed = clock - m_tempo_enable_clock;
-		if (elapsed <= 2)
-			write_counter = BIT(m_previous_tempo_enable, timer);
-		if (elapsed <= 1)
-			set_pending = write_counter;
-	}
+
+	// The counter samples its enable two clocks before a borrow becomes
+	// visible. At divider zero the write slips one clock, so it samples
+	// the same enable as the pending flag.
+	u64 const elapsed = borrow_clock - m_tempo_enable_clock;
+	u32 const counter_lead = slot_divider ? 2 : 1;
+	bool const write_counter = BIT((elapsed <= counter_lead) ? m_previous_tempo_enable : m_irq_status, timer);
+	bool const set_pending = BIT((elapsed <= 1) ? m_previous_tempo_enable : m_irq_status, timer);
 
 	if (write_counter)
 		m_voice[voice_index].tempo_counter = value;
 	if (voice_index < std::size(m_tempo_timer) && borrow && set_pending)
 	{
-		m_last_tempo_irq_clock = clock;
+		m_last_tempo_irq_clock = borrow_clock;
 		m_last_tempo_irq = 0x10 << voice_index;
 		m_tempo_irq_was_set = bool(m_irq_status & m_last_tempo_irq);
 		m_irq_status |= m_last_tempo_irq;

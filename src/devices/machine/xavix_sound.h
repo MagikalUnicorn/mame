@@ -261,6 +261,7 @@ private:
 		u8 latch_count;
 	};
 
+	void init_voice_ram() ATTR_COLD;
 	u8 voice_register_r(offs_t offset);
 	void voice_register_w(offs_t offset, u8 data);
 	u8 voice_command_r(offs_t offset);
@@ -301,7 +302,7 @@ private:
 	void advance_to(u64 now);
 	bool short_control_slot() const;
 	void advance_tempo(u32 voice_index, u32 first, u32 end, u64 clock);
-	void commit_tempo(u32 voice_index, u16 value, bool borrow, u64 clock);
+	void commit_tempo(u32 voice_index, u16 value, bool borrow, u64 borrow_clock, u8 slot_divider);
 	void render_slots(u64 next_frame, u32 first, u32 end);
 	voice_output advance_wave(u32 voice);
 	void run_control_phase(u32 voice, u32 phase, envelope_update &envelope);
