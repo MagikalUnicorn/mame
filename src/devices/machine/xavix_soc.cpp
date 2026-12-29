@@ -279,12 +279,12 @@ void superxavix_soc_device::device_add_mconfig(machine_config &config)
 	m_sound->sample_read_callback().set(*this, FUNC(xavix_soc_device_base::read_banked_data_bypass));
 	// General DMA always drives the external source address, including page zero.
 	m_dma->source_read_callback().set([this] (offs_t address) { return read_external_data(address); });
-	m_dma->destination_write_callback().set([this] (offs_t address, u8 data) { m_maincpu->space(xavix_device::AS_LOW_BUS).write_byte(address, data); });
+	m_dma->destination_write_callback().set([this] (offs_t address, u8 data) { m_lowbus.write_byte(address, data); });
 
 	SUPERXAVIX_PIO(config, m_pio);
 	SUPERXAVIX_PLOTTER(config, m_plotter);
-	m_plotter->internal_read_callback().set([this] (offs_t address) { return m_maincpu->space(xavix_device::AS_LOW_BUS).read_byte(address); });
-	m_plotter->internal_write_callback().set([this] (offs_t address, u8 data) { m_maincpu->space(xavix_device::AS_LOW_BUS).write_byte(address, data); });
+	m_plotter->internal_read_callback().set([this] (offs_t address) { return m_lowbus.read_byte(address); });
+	m_plotter->internal_write_callback().set([this] (offs_t address, u8 data) { m_lowbus.write_byte(address, data); });
 	m_plotter->set_bus_request_callback(m_bus, FUNC(superxavix_bus_device::schedule_bus));
 	m_bus->set_clients(m_video, m_sound, m_dma, m_plotter);
 	cpu.set_slice_start_callback(*this, FUNC(superxavix_soc_device::slice_start));
