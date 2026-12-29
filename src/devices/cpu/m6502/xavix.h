@@ -249,7 +249,8 @@ protected:
 
 private:
 	u8 read_interrupt_vector(u16 address);
-	void read_rts_idle();
+	void read_call_idle();
+	void read_return_idle();
 	u8 finish_read(u32 address, u8 data);
 	void add_wait_clocks(u8 clocks);
 

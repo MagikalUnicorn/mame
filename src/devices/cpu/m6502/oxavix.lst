@@ -4,13 +4,22 @@
 
 callf_xa3
 	read_stack(m_SP);
-	write_codebank_stack(m_SP, codebank());
+	// The separate bank stack operates in parallel. Original XaviX takes
+	// eight cycles for CALLF and six for RETF with internal memory.
+	if (m_use_separate_codebank_stack)
+	{
+		m_codebank_stack[m_codebank_stack_pointer] = codebank();
+	}
+	else
+	{
+		write_stack(m_SP, codebank());
+	}
 	dec_codebank_stack_pointer();
 	m_TMP2 = read_pc();
 	m_PC++;
 	m_TMP = read_pc();
 	m_PC++;
-	//read_stack(m_SP);
+	read_call_idle();
 	write_stack(m_SP, m_PC>>8);
 	dec_SP();
 	write_stack(m_SP, m_PC);
@@ -40,9 +49,16 @@ retf_imp
 	inc_SP();
 	m_PC = set_h(m_PC, read_stack(m_SP));
 	inc_codebank_stack_pointer();
-	m_TMP2 = read_codebank_stack(m_SP);
+	if (m_use_separate_codebank_stack)
+	{
+		m_TMP2 = m_codebank_stack[m_codebank_stack_pointer];
+	}
+	else
+	{
+		m_TMP2 = read_stack(m_SP);
+	}
 	set_codebank(m_TMP2);
-	read_pc();
+	read_return_idle();
 	m_PC++;
 	prefetch();
 
@@ -146,7 +162,7 @@ rts_xav_imp
 	m_PC = read_stack(m_SP);
 	inc_SP();
 	m_PC = set_h(m_PC, read_stack(m_SP));
-	read_rts_idle();
+	read_return_idle();
 	m_PC++;
 	prefetch();
 

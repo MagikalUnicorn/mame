@@ -238,11 +238,18 @@ u8 xavix_device::read_interrupt_vector(u16 address)
 	return read_arg(address);
 }
 
-void xavix_device::read_rts_idle()
+// On original XaviX, CALLF, RTS and RETF all incur the internal wait
+// during their idle cycle, even when returning to ROM. Assume the stack
+// address stays driven.
+void xavix_device::read_call_idle()
 {
-	// On original XaviX the final RTS cycle takes an internal bus slot,
-	// even when returning to ROM. Assume the stack address stays driven.
-	if (type() == XAVIX)
+	if (m_use_separate_codebank_stack)
+		read_stack(m_SP);
+}
+
+void xavix_device::read_return_idle()
+{
+	if (m_use_separate_codebank_stack)
 		read_stack(m_SP);
 	else
 		read_pc();
