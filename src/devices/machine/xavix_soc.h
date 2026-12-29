@@ -236,6 +236,7 @@ public:
 	template <typename... T> void set_plotter_flush_callback(T &&... args) { m_plotter.lookup()->set_flush_callback(std::forward<T>(args)...); }
 	template <typename... T> void set_graphics_read_callback(T &&... args)
 	{ downcast<superxavix_video_device &>(*m_video.lookup()).set_graphics_read_callback(std::forward<T>(args)...); }
+	auto graphics_rom_a24_callback() { return downcast<superxavix_video_device &>(*m_video.lookup()).graphics_rom_a24_callback(); }
 	template <typename... T> void set_bitmap_read_callback(T &&... args)
 	{ downcast<superxavix_video_device &>(*m_video.lookup()).set_bitmap_read_callback(std::forward<T>(args)...); }
 	void decode_cartridge_graphics(memory_region &region)

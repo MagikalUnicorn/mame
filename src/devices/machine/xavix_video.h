@@ -229,6 +229,12 @@ protected:
 		u32 wide = 0;
 	};
 
+	struct inline_header
+	{
+		u64 commands = 0;
+		u32 bytes = 0;
+	};
+
 	struct tile_data
 	{
 		offs_t address;
@@ -393,6 +399,8 @@ private:
 		int column(int x) const { return ((x - scroll_x) & (TILEMAP_WRAP_WIDTH - 1)) / width; }
 		int row(int y) const { return ((y + scroll_y) & (TILEMAP_WRAP_HEIGHT - 1)) / height; }
 		offs_t address(u8 page, int tile_row, int tile_column) const { return ((page << 8) + tile_row * columns + tile_column) & 0x7fff; }
+		// Estimate the fetch slot from the first aligned sample inside the strip.
+		static int fetch_column(int x) { return ((x + FETCH_WIDTH - 1) & (TILEMAP_WRAP_WIDTH - 1)) / FETCH_WIDTH; }
 		int fetch_end(int x) const;
 	};
 	using tilemap_pair = std::array<tilemap_geometry, 2>;
@@ -443,8 +451,8 @@ private:
 	tilemap_geometry tilemap_layout(int layer) const;
 	template <typename Visitor> u32 for_each_tile(int layer, tilemap_geometry const &map, int first, int last, Visitor &&visit) const;
 	void draw_tilemaps(const rectangle &cliprect);
-	u64 decode_inline_header(tile_data &tile) const;
-	u64 decode_sprite_header(tile_data &tile) const;
+	inline_header decode_inline_header(tile_data &tile) const;
+	inline_header decode_sprite_header(tile_data &tile) const;
 	void draw_sprites(const rectangle &cliprect);
 	void draw_tile_line(const rectangle &cliprect, const tile_data &tile, int xpos, int ypos, int line, int xoffset, tilemap_pair const *ties = nullptr);
 
@@ -478,12 +486,15 @@ public:
 		u32 internal;
 		std::array<u32, 3> bytes;
 		std::array<u32, 3> bursts;
+
+		void count(u32 address, u32 length, bool rom_a24);
 	};
 
 	superxavix_video_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock);
 	static void configure_screen(screen_device &screen, u32 master_clock, video_standard standard) ATTR_COLD;
 	void decode_cartridge_graphics(memory_region &region) { decode_graphics(&region); }
 	template <typename... T> void set_graphics_read_callback(T &&... args) { m_graphics_read_cb.set(std::forward<T>(args)...); }
+	auto graphics_rom_a24_callback() { return m_graphics_rom_a24_cb.bind(); }
 	template <typename... T> void set_bitmap_read_callback(T &&... args) { m_bitmap_read_cb.set(std::forward<T>(args)...); }
 	display_demand display_reads();
 
@@ -619,6 +630,7 @@ private:
 	template <palette_bank Bank, palette_component Component> void palette_component_w(u8 data);
 
 	device_delegate<u8 (u32)> m_graphics_read_cb;
+	devcb_read_line m_graphics_rom_a24_cb;
 	device_delegate<u8 (u32)> m_bitmap_read_cb;
 	required_shared_ptr<u8> m_extended_segment_regs;
 	required_shared_ptr<u8> m_video_timing_regs;

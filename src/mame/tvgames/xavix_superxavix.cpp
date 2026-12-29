@@ -119,7 +119,7 @@ void superxavix_state::superxavix(machine_config &config)
 	m_super_soc->set_local_scheduling(true);
 	configure_board(config);
 	m_super_soc->set_graphics_read_callback(*this, FUNC(superxavix_state::read_graphics_byte));
-	m_super_soc->set_bitmap_read_callback(*this, FUNC(superxavix_state::read_bitmap_byte));
+	m_super_soc->graphics_rom_a24_callback().set([this] () -> int { return m_extra.found(); });
 
 	m_palette->set_entries(512);
 
@@ -167,11 +167,6 @@ u8 superxavix_state::read_graphics_byte(u32 address)
 		return m_extra[address & 0x7fffff];
 
 	return m_soc->read_banked_data_bypass(address);
-}
-
-u8 superxavix_state::read_bitmap_byte(u32 address)
-{
-	return m_extra ? read_graphics_byte(address) : m_soc->read_banked_data_bypass(address);
 }
 
 u8 superxavix_state::read_plotter_byte(u32 address)
@@ -2193,6 +2188,8 @@ void superxavix_doradraw_state::superxavix_doradraw(machine_config &config)
 {
 	superxavix(config);
 	configure_mapped_memory();
+	// A24 selects the upper half of U2 on graphics reads only.
+	m_super_soc->graphics_rom_a24_callback().set_constant(1);
 	// The optical pen uses writable signed counters.
 	m_soc->anport_input_callback<2>().set_ioport("MOUSE1X");
 	m_soc->anport_input_callback<3>().set_ioport("MOUSE1Y");

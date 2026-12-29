@@ -58,7 +58,6 @@ protected:
 
 	virtual void machine_start() override ATTR_COLD;
 	virtual u8 read_graphics_byte(u32 address);
-	u8 read_bitmap_byte(u32 address);
 	virtual u8 read_plotter_byte(u32 address);
 	virtual void write_plotter_byte(u32 address, u8 data);
 

@@ -381,15 +381,18 @@ u32 xavix_video_device::graphics_address(graphics_source source, u8 mode, u32 en
 	return entry;
 }
 
-u64 xavix_video_device::decode_inline_header(tile_data &tile) const
+auto xavix_video_device::decode_inline_header(tile_data &tile) const -> inline_header
 {
-	// Each set bit represents an external command read, counting back
-	// from the end of the header. Up to 32 reads can span 63 bytes.
+	// Only original XaviX needs the individual external command addresses.
+	// Count back from the end of the header, including skipped bytes.
+	bool const original = type() == XAVIX_VIDEO;
+	offs_t const start = tile.address;
 	u64 commands = 0;
-	auto const read_header = [this, &tile, &commands] ()
+	auto const read_header = [this, &tile, &commands, original] ()
 	{
 		offs_t const address = tile.address++ & 0x07ffffff;
-		commands = (commands << 1) | xavix_bus_timing::external_access(address);
+		if (original)
+			commands = (commands << 1) | xavix_bus_timing::external_access(address);
 		return m_video_read_cb(address);
 	};
 	u8 header = read_header();
@@ -404,7 +407,6 @@ u64 xavix_video_device::decode_inline_header(tile_data &tile) const
 
 	// Original XaviX terminates a packet with an even format byte.
 	// Limit the search in case the map points at unpopulated memory.
-	bool const original = type() == XAVIX_VIDEO;
 	for (int i = 1; i < 32; ++i)
 	{
 		if (original ? !BIT(header, 0) : ((header & 0x0f) == INLINE_HEADER_END))
@@ -421,7 +423,7 @@ u64 xavix_video_device::decode_inline_header(tile_data &tile) const
 	}
 	if (original && !BIT(header, 0))
 		tile.bpp = BIT(header, 1, 3) + 1;
-	return commands;
+	return { commands, tile.address - start };
 }
 
 auto xavix_video_device::tilemap_layout(int layer) const -> tilemap_geometry
@@ -541,7 +543,8 @@ u32 xavix_video_device::for_each_tile(int layer, tilemap_geometry const &map, in
 				}
 			}
 
-			visit(data, (tile_column * map.width) + map.scroll_x, line, tile_line, use_inline_header);
+			auto const header = use_inline_header ? decode_inline_header(data) : inline_header{};
+			visit(data, (tile_column * map.width) + map.scroll_x, line, tile_line, header);
 		}
 	}
 	return plane_reads;
@@ -554,10 +557,8 @@ void xavix_video_device::draw_tilemaps(const rectangle &cliprect)
 	for (int layer = 0; layer < 2; ++layer)
 	{
 		auto const *const ties = (layer && (type() == XAVIX_VIDEO)) ? &maps : nullptr;
-		for_each_tile(layer, maps[layer], cliprect.top(), cliprect.bottom(), [this, &cliprect, xoffset, ties] (tile_data &tile, int x, int y, int line, bool header)
+		for_each_tile(layer, maps[layer], cliprect.top(), cliprect.bottom(), [this, &cliprect, xoffset, ties] (tile_data const &tile, int x, int y, int line, inline_header)
 		{
-			if (header)
-				decode_inline_header(tile);
 			draw_tile_line(cliprect, tile, x, y, line, xoffset, ties);
 			// Tilemap X positions wrap at 256 pixels.
 			draw_tile_line(cliprect, tile, x - TILEMAP_WRAP_WIDTH, y, line, xoffset, ties);
@@ -711,10 +712,10 @@ std::pair<int, int> superxavix_video_device::render_offset() const
 //  Sprites and Tile Rows
 //-------------------------------------------------
 
-u64 xavix_video_device::decode_sprite_header(tile_data &tile) const
+auto xavix_video_device::decode_sprite_header(tile_data &tile) const -> inline_header
 {
 	if ((type() != XAVIX_VIDEO) || !BIT(m_sprite_address_mode, 3))
-		return 0;
+		return {};
 
 	// Inline orientation replaces the sprite's flip bits.
 	tile.layout = decode_pixel_layout(0);
@@ -823,7 +824,7 @@ u32 xavix_video_device::tile_data::external_bytes(int line, int x, bool wrap, u6
 	u32 bytes = 0;
 	for (int i = 0; i < width; i += FETCH_WIDTH)
 	{
-		int const pixel = wrap ? ((x + i) & (TILEMAP_WRAP_WIDTH - 1)) : x + i;
+		int const pixel = x + i;
 		offs_t const first = start + i * bpp / 8;
 		offs_t first_external = 0;
 		offs_t last_external = 0;
@@ -841,9 +842,9 @@ u32 xavix_video_device::tile_data::external_bytes(int line, int x, bool wrap, u6
 		// Track one strip per column. An inline header precedes just
 		// the first strip, and can itself cross into internal memory.
 		u64 const header = i ? 0 : commands;
-		if ((first_external || header) && (pixel > -FETCH_WIDTH) && (pixel < TILEMAP_WRAP_WIDTH))
+		if ((first_external || header) && (wrap || ((pixel > -FETCH_WIDTH) && (pixel < TILEMAP_WRAP_WIDTH))))
 		{
-			int const column = std::max(0, pixel) / FETCH_WIDTH;
+			int const column = wrap ? tilemap_geometry::fetch_column(pixel) : std::max(0, pixel) / FETCH_WIDTH;
 			graphics[column] = { first_external, last_external, address, header };
 		}
 	}
@@ -864,10 +865,9 @@ auto xavix_video_device::scanline_graphics(int line, Visitor &&visit) const -> t
 		// The two maps fetch together on columns where both need a new tile.
 		auto const map = tilemap_layout(layer);
 		u32 &reads = map.width == 16 ? maps.wide : maps.narrow;
-		reads += for_each_tile(layer, map, line, line, [this, &visit] (tile_data &tile, int x, int, int row, bool header)
+		reads += for_each_tile(layer, map, line, line, [&visit] (tile_data const &tile, int x, int, int row, inline_header header)
 		{
-			u64 const commands = (header && type() == XAVIX_VIDEO) ? decode_inline_header(tile) : 0;
-			visit(tile, x, row, false, commands);
+			visit(tile, x, row, false, header);
 		});
 	}
 
@@ -883,8 +883,8 @@ auto xavix_video_device::scanline_graphics(int line, Visitor &&visit) const -> t
 		if ((row < 0) || (row >= sprite.tile.height) || (sprite.x + sprite.tile.width <= 0) || (sprite.x >= TILEMAP_WRAP_WIDTH))
 			continue;
 
-		u64 const commands = decode_sprite_header(sprite.tile);
-		visit(sprite.tile, sprite.x, row, true, commands);
+		auto const header = decode_sprite_header(sprite.tile);
+		visit(sprite.tile, sprite.x, row, true, header);
 	}
 	return maps;
 }
@@ -894,10 +894,10 @@ auto xavix_video_device::scanline_fetches(int ahead) const -> fetch_demand
 	// Read mapped tile planes and packet headers without side effects.
 	auto const dis = machine().disable_side_effects();
 	fetch_demand result{};
-	auto const maps = scanline_graphics(screen().vpos() + ahead, [&result] (tile_data const &tile, int x, int row, bool sprite, u64 commands)
+	auto const maps = scanline_graphics(screen().vpos() + ahead, [&result] (tile_data const &tile, int x, int row, bool sprite, inline_header header)
 	{
-		result.header_bytes += std::popcount(commands);
-		u32 const bytes = tile.external_bytes(row, x, !sprite, commands, result.graphics);
+		result.header_bytes += std::popcount(header.commands);
+		u32 const bytes = tile.external_bytes(row, x, !sprite, header.commands, result.graphics);
 		if (!bytes)
 			return;
 		if (sprite)
@@ -916,28 +916,54 @@ auto xavix_video_device::scanline_fetches(int ahead) const -> fetch_demand
 	return result;
 }
 
+void superxavix_video_device::display_demand::count(u32 address, u32 length, bool rom_a24)
+{
+	auto const region = [rom_a24] (u32 addr)
+	{
+		if ((rom_a24 && BIT(addr, 24)) || xavix_bus_timing::external_access(addr))
+			return int(xavix_bus_timing::fixed_region(addr));
+		return -1;
+	};
+	auto const add = [this] (int index, u32 size)
+	{
+		if (index < 0)
+			internal += size;
+		else
+		{
+			bytes[index] += size;
+			bursts[index] += (size + 7) / 8;
+		}
+	};
+
+	// Even the longest row can cross only one 32 KiB boundary where
+	// the bus or timing region might change.
+	int const first = region(address);
+	u32 const remaining = 0x8000 - (address & 0x7fff);
+	if (length > remaining)
+	{
+		int const next = region(address + remaining);
+		if (next != first)
+		{
+			add(next, length - remaining);
+			length = remaining;
+		}
+	}
+	add(first, length);
+}
+
 auto superxavix_video_device::display_reads() -> display_demand
 {
 	display_demand result{};
-	auto const count = [&result] (u32 address, u32 bytes, bool external)
-	{
-		if (external)
-		{
-			u8 const region = xavix_bus_timing::fixed_region(address);
-			result.bytes[region] += bytes;
-			result.bursts[region] += (bytes + 7) / 8;
-		}
-		else
-			result.internal += bytes;
-	};
-
-	// Reading a mapped tile plane to estimate demand must be passive.
+	// Tile planes and inline commands use the standard video bus. Only the
+	// pixel streams may select additional ROM on A24.
 	auto const dis = machine().disable_side_effects();
+	bool const rom_a24 = m_graphics_rom_a24_cb();
 	int const line = screen().vpos();
-	auto const maps = scanline_graphics(line - render_offset().second, [&count] (tile_data const &tile, int, int row, bool, u64)
+	auto const maps = scanline_graphics(line - render_offset().second, [&result, rom_a24] (tile_data const &tile, int, int row, bool, inline_header header)
 	{
-		u32 const address = tile.row_address(row);
-		count(address, tile.width * tile.bpp / 8, xavix_bus_timing::external_access(address));
+		if (header.bytes)
+			result.count(tile.address - header.bytes, header.bytes, false);
+		result.count(tile.row_address(row), tile.width * tile.bpp / 8, rom_a24);
 	});
 	result.internal += maps.narrow + maps.wide;
 
@@ -949,7 +975,7 @@ auto superxavix_video_device::display_reads() -> display_demand
 		{
 			auto const window = bitmap_source();
 			u32 const address = (window.base + row.offset) & 0x07ffffff;
-			count(address, window.fetch_bytes, address >= 0x8000);
+			result.count(address, window.fetch_bytes, rom_a24 && m_bitmap_read_cb.isnull());
 		}
 	}
 	return result;
@@ -1194,6 +1220,7 @@ void superxavix_video_device::mix_bitmap_layer(screen_device &screen, const rect
 	int const end_pixel = std::min(pixel_starts(cliprect.right()), source_width);
 
 	int const yoffset = render_offset().second;
+	auto &read = m_bitmap_read_cb.isnull() ? m_graphics_read_cb : m_bitmap_read_cb;
 	// A partial update can request rows ahead of the beam. Project them
 	// from a local copy of the counters, keeping the latched rows for redraws.
 	int preview_scanline = m_bitmap_scanline;
@@ -1207,7 +1234,7 @@ void superxavix_video_device::mix_bitmap_layer(screen_device &screen, const rect
 		bitmap_row const &row = (scanline <= m_bitmap_scanline) ? m_bitmap_rows[scanline] : preview;
 		if (!row.enabled)
 			continue;
-		packed_reader pixels(m_bitmap_read_cb, window.base + row.offset);
+		packed_reader pixels(read, window.base + row.offset);
 		if (first_pixel)
 			pixels.skip(first_pixel * bits_per_pixel);
 

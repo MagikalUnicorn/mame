@@ -94,6 +94,7 @@ xavix2000_video_device::xavix2000_video_device(const machine_config &mconfig, co
 superxavix_video_device::superxavix_video_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock)
 	: xavix_video_device(mconfig, SUPERXAVIX_VIDEO, tag, owner, clock, PICTURE_PIXEL_CLOCKS / OUTPUT_PIXEL_CLOCKS, noise_mode::PARALLEL)
 	, m_graphics_read_cb(*this)
+	, m_graphics_rom_a24_cb(*this, 0)
 	, m_bitmap_read_cb(*this)
 	, m_extended_segment_regs(*this, "extended_segment_regs")
 	, m_video_timing_regs(*this, "video_timing_regs")
