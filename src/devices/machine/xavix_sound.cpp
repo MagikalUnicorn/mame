@@ -254,10 +254,11 @@ void xavix_sound_device::device_post_load()
 
 u64 xavix_sound_device::current_clock() const
 {
-	// Round bus edges to the same master clock as the arbiter.
 	if (uses_bus_grants())
 		return m_clock_cb(*this);
-	return attotime_to_clocks(machine().time());
+
+	// Truncation can move a CPU acknowledgement one clock before the tempo borrow.
+	return xavix_clock(*this).now();
 }
 
 void xavix_sound_device::synchronize()
