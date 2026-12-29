@@ -10,6 +10,7 @@
 // power-up. About 2.6% of work RAM and 2.7% of voice RAM bits differed
 // between starts, often at the same locations. Use the measured bias of
 // each bank and repeat one power-up for deterministic input playback.
+// Assume the same biases on XaviX2000 and SuperXaviX.
 class xavix_ram_initializer
 {
 public:

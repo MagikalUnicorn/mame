@@ -370,7 +370,11 @@ void xavix_soc_device_base::device_start()
 	m_external_code_read_cb.resolve_safe(0xff);
 	m_external_data_read_cb.resolve_safe(0xff);
 
-	init_mainram();
+	// The bias alternates every 32 bytes. tak_hamr seeds its title background
+	// from RAM. Zero-filled RAM gives rad_crdn/rad_crdnp a false Continue option.
+	xavix_ram_initializer const ram(machine());
+	for (u32 offset = 0; offset < m_mainram.length(); ++offset)
+		m_mainram[offset] = ram.byte(BIT(offset, 5) ? 34 : 57);
 
 	m_power_off_cb.resolve_safe();
 	m_watchdog_timer = timer_alloc(FUNC(xavix_soc_device_base::watchdog_expired), this);
@@ -403,20 +407,6 @@ void superxavix_soc_device::device_start()
 	save_item(NAME(m_external_region_access_ctrl));
 	save_item(NAME(m_instruction_burst_ctrl));
 	save_item(NAME(m_output_clock_regs));
-}
-
-void xavix_soc_device_base::init_mainram()
-{
-	std::ranges::generate(m_mainram, [this] () { return u8(machine().rand()); });
-}
-
-void xavix_soc_device::init_mainram()
-{
-	// The bias alternates every 32 bytes. tak_hamr seeds its title background
-	// from RAM. Zero-filled RAM gives rad_crdn/rad_crdnp a false Continue option.
-	xavix_ram_initializer const ram(machine());
-	for (u32 offset = 0; offset < m_mainram.length(); ++offset)
-		m_mainram[offset] = ram.byte(BIT(offset, 5) ? 34 : 57);
 }
 
 void xavix_soc_device_base::device_reset()

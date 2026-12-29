@@ -79,21 +79,18 @@ device_memory_interface::space_config_vector xavix_sound_device::memory_space_co
 
 void xavix_sound_device::device_start()
 {
-	if (m_generation == xavix_generation::ORIGINAL)
+	// On original XaviX, the bias alternates every 64 bytes (two registers).
+	// Five of the six blocks measured near 60% or 40% set. The first block
+	// measured higher. Use the repeating pattern throughout, including the
+	// tempo counters that some cartridges enable before initialising them.
+	xavix_ram_initializer const ram(machine());
+	for (u32 reg = 0; reg < REGISTER_COUNT; ++reg)
 	{
-		// On original XaviX, the bias alternates every 64 bytes (two registers).
-		// Five of the six blocks measured near 60% or 40% set. The first block
-		// measured higher. Use the repeating pattern throughout, including the
-		// tempo counters that some cartridges enable before initialising them.
-		xavix_ram_initializer const ram(machine());
-		for (u32 reg = 0; reg < REGISTER_COUNT; ++reg)
-		{
-			u8 const percent = BIT(reg, 1) ? 40 : 60;
-			for (u32 voice = 0; voice < VOICE_COUNT; ++voice)
-				voice_register(voice, reg) = ram.byte(percent);
-			for (u32 voice = 0; voice < VOICE_COUNT; ++voice)
-				voice_register(voice, reg) |= u16(ram.byte(percent)) << 8;
-		}
+		u8 const percent = BIT(reg, 1) ? 40 : 60;
+		for (u32 voice = 0; voice < VOICE_COUNT; ++voice)
+			voice_register(voice, reg) = ram.byte(percent);
+		for (u32 voice = 0; voice < VOICE_COUNT; ++voice)
+			voice_register(voice, reg) |= u16(ram.byte(percent)) << 8;
 	}
 
 	space(AS_PROGRAM).cache(m_descriptors);

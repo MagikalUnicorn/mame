@@ -241,24 +241,22 @@ void xavix_video_device::init_graphics_ram()
 			m_spriteram[offset] = ram.byte(BIT(offset, 6) ? 55 : 68);
 	}
 
-	for (int pen = 0; pen < PALETTE_BANK_ENTRIES; ++pen)
+	// Only SuperXaviX has a second palette RAM bank for the bitmap layer.
+	int const pens = (type() == SUPERXAVIX_VIDEO) ? 2 * PALETTE_BANK_ENTRIES : PALETTE_BANK_ENTRIES;
+	for (int pen = 0; pen < pens; ++pen)
 	{
 		u8 const sh = ram.byte(BIT(pen, 6) ? 65 : 38);
-		u8 const l = ram.byte(BIT(pen, 6) ? 67 : 33) & 0x1f;
+		u8 const l = ram.byte(BIT(pen, 6) ? 67 : 33);
 		set_palette_data(pen, sh | (u16(l) << 8));
 	}
 }
 
 void xavix_video_device::device_start()
 {
-	if (type() == XAVIX_VIDEO)
-	{
-		if (!palette().device().started())
-			throw device_missing_dependencies();
+	if (!palette().device().started())
+		throw device_missing_dependencies();
 
-		init_graphics_ram();
-	}
-
+	init_graphics_ram();
 	decode_graphics();
 	m_video_read_cb.resolve();
 	m_tilemap_enable_cb.resolve_safe();
@@ -492,12 +490,6 @@ void xavix_video_device::graphics_palram_w(offs_t offset, u8 data)
 		else if (transparent_pen == offset)
 			transparent_pen = -1;
 	}
-	else if (type() == XAVIX_VIDEO)
-	{
-		// Original XaviX stores five lightness bits. The bus and read
-		// latch above still see the full byte.
-		data &= 0x1f;
-	}
 
 	set_palette_data(offset, Plane == palette_plane::SH
 			? data | (u16(m_graphics_palram_l[offset]) << 8)
@@ -551,6 +543,11 @@ u16 superxavix_video_device::palette_data(int pen) const
 
 void xavix_video_device::set_palette_data(int pen, u16 data)
 {
+	// Original XaviX stores five lightness bits. The bus and read latch
+	// still see the full byte on a write.
+	if (type() == XAVIX_VIDEO)
+		data &= 0x1fff;
+
 	int const index = pen & (PALETTE_BANK_ENTRIES - 1);
 	m_graphics_palram_sh[index] = data;
 	m_graphics_palram_l[index] = data >> 8;
