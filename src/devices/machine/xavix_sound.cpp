@@ -21,6 +21,7 @@
 #include "xavix_sound.h"
 
 #include "xavix_ram.h"
+#include "cpu/m6502/xavix.h"
 
 #include <algorithm>
 #include <functional>
@@ -130,6 +131,8 @@ void xavix_sound_device::device_start()
 	save_item(NAME(m_control_value));
 	save_item(NAME(m_control_mode));
 	save_item(NAME(m_control_borrow));
+	save_item(NAME(m_tempo_enable_clock));
+	save_item(NAME(m_previous_tempo_enable));
 	save_item(NAME(m_last_tempo_irq_clock));
 	save_item(NAME(m_last_tempo_irq));
 	save_item(NAME(m_tempo_irq_was_set));
@@ -214,6 +217,8 @@ void xavix_sound_device::device_reset()
 	m_control_value = 0;
 	m_control_mode = ENVELOPE_DIRECT;
 	m_control_borrow = false;
+	m_tempo_enable_clock = 0;
+	m_previous_tempo_enable = 0;
 	m_last_tempo_irq_clock = 0;
 	m_last_tempo_irq = 0;
 	m_tempo_irq_was_set = false;
@@ -424,14 +429,22 @@ void xavix_sound_device::irq_status_w(u8 data)
 {
 	// Bring the timer state current before changing pending/enables; retain counter phase.
 	synchronize();
-	const u8 old_enable = m_irq_status & 0x0f;
-	const u8 new_enable = data & 0x0f;
+	u64 const now = current_clock();
+	u8 const old_enable = m_irq_status & 0x0f;
+	u8 const new_enable = data & 0x0f;
+	if (old_enable != new_enable)
+	{
+		m_previous_tempo_enable = old_enable;
+		m_tempo_enable_clock = now;
+	}
 	m_irq_status = (m_irq_status & 0xf0) | new_enable;
 	reschedule_tempo_timers();
-	// A counter borrow on the acknowledgement edge sets its flag even
-	// when the same write disables that timer.
+
+	// An acknowledgement clears a normal-slot borrow on the clock it
+	// becomes visible. Preserve any later borrow processed by the stream.
 	u8 clear_mask = data & 0xf0;
-	if ((clear_mask & m_last_tempo_irq) && current_clock() <= m_last_tempo_irq_clock)
+	if ((clear_mask & m_last_tempo_irq) &&
+			(now < m_last_tempo_irq_clock || (now == m_last_tempo_irq_clock && short_control_slot())))
 	{
 		m_tempo_irq_was_set = false;
 		clear_mask &= ~m_last_tempo_irq;
@@ -863,11 +876,23 @@ void xavix_sound_device::advance_tempo(u32 voice_index, u32 first, u32 end, u64 
 
 void xavix_sound_device::commit_tempo(u32 voice_index, u16 value, bool borrow, u64 clock)
 {
-	if (!BIT(m_irq_status, voice_index & (TEMPO_TIMER_COUNT - 1)))
-		return;
+	u32 const timer = voice_index & (TEMPO_TIMER_COUNT - 1);
+	bool write_counter = BIT(m_irq_status, timer);
+	bool set_pending = write_counter;
+	if (!short_control_slot())
+	{
+		// The counter samples its enable two master clocks before a borrow
+		// becomes visible. The pending flag samples it one clock later.
+		u64 const elapsed = clock - m_tempo_enable_clock;
+		if (elapsed <= 2)
+			write_counter = BIT(m_previous_tempo_enable, timer);
+		if (elapsed <= 1)
+			set_pending = write_counter;
+	}
 
-	m_voice[voice_index].tempo_counter = value;
-	if (voice_index < std::size(m_tempo_timer) && borrow)
+	if (write_counter)
+		m_voice[voice_index].tempo_counter = value;
+	if (voice_index < std::size(m_tempo_timer) && borrow && set_pending)
 	{
 		m_last_tempo_irq_clock = clock;
 		m_last_tempo_irq = 0x10 << voice_index;
@@ -1399,7 +1424,13 @@ void xavix_sound_device::reschedule_tempo_timers(u8 timer_mask)
 		u64 const phases = ((target - current) & (scan_phases - 1))
 			+ (short_control_slot() ? 0 : u64(m_voice[index].tempo_counter) / step) * scan_phases;
 		u64 const deadline = m_next_phase + phases * (m_rate_divider + 1);
-		m_tempo_timer[index]->adjust(clocks_to_attotime(deadline) - machine().time(), index);
+
+		// On original XaviX, wake on a CPU cycle boundary so a borrow
+		// cannot overtake the preceding write to the enable register.
+		if (m_generation == xavix_generation::ORIGINAL && !short_control_slot())
+			m_tempo_timer[index]->adjust(xavix_device::cpu_cycle_delay(clock(), deadline - current_clock()), index);
+		else
+			m_tempo_timer[index]->adjust(clocks_to_attotime(deadline) - machine().time(), index);
 	}
 }
 

@@ -341,6 +341,8 @@ private:
 	u16 m_control_value;
 	u8 m_control_mode;
 	bool m_control_borrow;
+	u64 m_tempo_enable_clock;
+	u8 m_previous_tempo_enable;
 	u64 m_last_tempo_irq_clock;
 	u8 m_last_tempo_irq;
 	bool m_tempo_irq_was_set;
