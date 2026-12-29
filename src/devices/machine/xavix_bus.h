@@ -131,7 +131,6 @@ private:
 	};
 
 	TIMER_CALLBACK_MEMBER(bus_scanline);
-	u64 current_clock() const;
 	bool dma_pending() const;
 	u8 arbitrate_dma(u8 cpu_clocks, u8 phase, bool cpu_first);
 	u8 external_wait(u8 access_clocks, u32 idle);

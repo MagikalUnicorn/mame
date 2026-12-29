@@ -26,7 +26,7 @@
 #include "emu.h"
 #include "xavix_dma.h"
 
-#include "xavix_soc.h"
+#include "cpu/m6502/xavix_clock.h"
 
 #include "util/multibyte.h"
 
@@ -192,7 +192,7 @@ void xavix_dma_device::ctrl_w(u8 data)
 bool xavix_dma_device::source_read_this_clock() const
 {
 	return buffered() && machine().scheduler().currently_executing()
-			&& m_source_read_clock == xavix_soc_device_base::rounded_master_clocks(*this, machine().time());
+			&& m_source_read_clock == xavix_clock(*this).now();
 }
 
 u8 xavix_dma_device::src_r(offs_t offset)
@@ -320,7 +320,7 @@ std::optional<xavix_dma_device::transfer> xavix_dma_device::pending_transfer() c
 		return std::nullopt;
 
 	// Round the time to the next source read or destination write to the nearest master clock.
-	int const clocks = xavix_soc_device_base::rounded_master_clocks(*this, m_transfer_timer->remaining());
+	int const clocks = xavix_clock(*this).rounded_master_clocks(m_transfer_timer->remaining());
 	return transfer{ source_address(), clocks, bool(m_transfer_timer->param()) };
 }
 

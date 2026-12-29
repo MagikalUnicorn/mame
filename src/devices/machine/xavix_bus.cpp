@@ -16,7 +16,6 @@
 #include "xavix_bus.h"
 
 #include "xavix_dma.h"
-#include "xavix_soc.h"
 #include "xavix_sound.h"
 
 #include "cpu/m6502/xavix.h"
@@ -208,7 +207,7 @@ void xavix_bus_device::device_reset()
 	m_sprite_dma_slots = 0;
 	m_sprite_dma_requested = false;
 	screen_device &screen = m_video->screen();
-	m_line_clocks = xavix_soc_device_base::rounded_master_clocks(*this, screen.scan_period());
+	m_line_clocks = xavix_clock(*this).rounded_master_clocks(screen.scan_period());
 	m_external_idle = m_line_clocks;
 	m_scanline_timer->adjust(screen.time_until_pos((screen.vpos() + 1) % screen.height()), 0, screen.scan_period());
 	m_dma->external_release_w(0);
@@ -218,11 +217,6 @@ void xavix_bus_device::external_arbiter_ctrl_w(u8 data)
 {
 	xavix_bus_device_base::external_arbiter_ctrl_w(data);
 	m_dma->external_release_w(BIT(data, 1));
-}
-
-u64 xavix_bus_device::current_clock() const
-{
-	return xavix_soc_device_base::rounded_master_clocks(*this, machine().time());
 }
 
 //-------------------------------------------------
@@ -243,7 +237,7 @@ TIMER_CALLBACK_MEMBER(xavix_bus_device::bus_scanline)
 	// Use the last line's sample and envelope reads, including muted voices.
 	m_sound->synchronize();
 	m_line_sound_reads = std::exchange(m_sound_reads, 0);
-	u64 const start = current_clock();
+	u64 const start = xavix_clock(*this).now();
 	m_grid_start = start + m_video->fetch_origin();
 	while (m_sound_head != m_sound_position && m_sound_queue[m_sound_head].clock < start)
 		++m_sound_head;
@@ -337,7 +331,7 @@ u8 xavix_bus_device::undriven_r(u8 last_data, u8 access_clocks)
 	if (machine().side_effects_disabled() || m_dma->active() || !m_external_idle)
 		return last_data;
 
-	u64 const now = current_clock() + m_cpu_phase_cb();
+	u64 const now = xavix_clock(*this).now() + m_cpu_phase_cb();
 	service_external_requests(now);
 	u8 const data = m_bus_free + m_external_idle > now ? sample_external_r(last_data) : last_data;
 	if (access_clocks)
@@ -570,7 +564,7 @@ u32 xavix_bus_device::dma_read_clocks(offs_t source, bool start)
 	{
 		if (m_line_sound_reads)
 			m_sound->synchronize();
-		read += service_external_requests(current_clock(), access, start ? launch : 0);
+		read += service_external_requests(xavix_clock(*this).now(), access, start ? launch : 0);
 	}
 	return read;
 }

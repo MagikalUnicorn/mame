@@ -8,6 +8,7 @@
 #pragma once
 
 #include "m6502.h"
+#include "xavix_clock.h"
 
 #include <utility>
 
@@ -18,13 +19,8 @@ public:
 		AS_EXTERNAL_BUS = 6
 	};
 
-	static constexpr u32 CLOCK_DIVIDER = 3;
+	static constexpr u32 CLOCK_DIVIDER = xavix_clock::ORIGINAL_CPU_DIVIDER;
 	static constexpr u32 MAX_READ_STRETCH = 12;
-
-	static attotime cpu_cycle_delay(u32 master_clock, u64 clocks)
-	{
-		return attotime::from_ticks((clocks + CLOCK_DIVIDER - 1) / CLOCK_DIVIDER, master_clock / CLOCK_DIVIDER);
-	}
 
 	xavix_device(const machine_config &mconfig, const char *tag, device_t *owner, uint32_t clock);
 

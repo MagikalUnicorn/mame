@@ -22,7 +22,7 @@
 
 #include "xavix_ram.h"
 
-#include "cpu/m6502/xavix.h"
+#include "cpu/m6502/xavix_clock.h"
 
 #include <algorithm>
 #include <functional>
@@ -1425,7 +1425,7 @@ void xavix_sound_device::reschedule_tempo_timers(u8 timer_mask)
 		// On original XaviX, wake on a CPU cycle boundary so a borrow
 		// cannot overtake the preceding write to the enable register.
 		if (m_generation == xavix_generation::ORIGINAL && !short_control_slot())
-			m_tempo_timer[index]->adjust(xavix_device::cpu_cycle_delay(clock(), deadline - current_clock()), index);
+			m_tempo_timer[index]->adjust(xavix_clock(*this).cpu_cycle_delay(deadline - current_clock()), index);
 		else
 			m_tempo_timer[index]->adjust(clocks_to_attotime(deadline) - machine().time(), index);
 	}

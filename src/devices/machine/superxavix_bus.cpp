@@ -14,10 +14,10 @@
 
 #include "xavix_dma.h"
 #include "xavix_plotter.h"
-#include "xavix_soc.h"
 #include "xavix_sound.h"
 
 #include "cpu/m6502/xavix_bus_timing.h"
+#include "cpu/m6502/xavix_clock.h"
 
 #include <algorithm>
 #include <limits>
@@ -568,7 +568,7 @@ TIMER_CALLBACK_MEMBER(superxavix_bus_device::bus_scanline)
 	// Spread tile, sprite and bitmap traffic over the line in eight-pixel
 	// columns. Leave one grant opportunity even on an oversubscribed bus.
 	screen_device &screen = m_video->screen();
-	u32 const clocks = xavix_soc_device_base::rounded_master_clocks(*this, screen.scan_period());
+	u32 const clocks = xavix_clock(*this).rounded_master_clocks(screen.scan_period());
 	auto const share = [clocks] (u32 demand)
 	{
 		return std::min(COLUMN_CLOCKS - 1, (demand * COLUMN_CLOCKS + clocks / 2) / clocks);

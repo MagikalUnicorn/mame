@@ -44,7 +44,6 @@ private:
 	u32 divisor() const;
 	u32 prescaler_phase() const;
 	u32 clocks_to_tick() const;
-	u64 current_clock() const;
 	u8 access_phase(read_or_write access);
 	u64 terminal_clock() const;
 	u32 terminal_ticks(u8 count) const;

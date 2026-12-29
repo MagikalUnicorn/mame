@@ -69,7 +69,6 @@ private:
 	void tablet_ctrl_w(u8 data);
 
 	u8 sample_input();
-	u64 current_clock() const;
 	access_time access_clocks();
 	void begin_step();
 	u32 original_half_period(u8 rate) const;

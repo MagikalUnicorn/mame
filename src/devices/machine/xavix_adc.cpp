@@ -22,9 +22,7 @@
 #include "emu.h"
 #include "xavix_adc.h"
 
-#include "xavix_soc.h"
-
-#include "cpu/m6502/xavix.h"
+#include "cpu/m6502/xavix_clock.h"
 
 #include <algorithm>
 #include <bit>
@@ -110,7 +108,7 @@ void xavix_adc_device::device_reset()
 	if (m_generation == xavix_generation::ORIGINAL)
 		m_original_completion_clock = 0;
 	else if (m_converter_state)
-		synchronize(current_clock());
+		synchronize(xavix_clock(*this).now());
 
 	m_ctrl = 0;
 	m_result = 0;
@@ -124,7 +122,7 @@ void xavix_adc_device::device_reset()
 	// The register copies that output on the next clock. Cold output is zero.
 	m_result_pending = true;
 	m_capture_edge = false;
-	m_last_update_ticks = current_clock();
+	m_last_update_ticks = xavix_clock(*this).now();
 	m_audio_sample.fill(0x80);
 	update_irq();
 	// An initial conversion supplies the result that epo_quiz polls at boot.
@@ -295,14 +293,9 @@ void xavix_adc_device::check_original_completion(u64 now)
 	update_irq();
 }
 
-u64 xavix_adc_device::current_clock() const
-{
-	return xavix_soc_device_base::rounded_master_clocks(*this, machine().time());
-}
-
 xavix_adc_device::access_time xavix_adc_device::access_clocks()
 {
-	u64 const now = current_clock();
+	u64 const now = xavix_clock(*this).now();
 	// On SuperXaviX the converter samples the previous request on the
 	// write edge. A simultaneous Start waits for the next request latch.
 	if (m_generation == xavix_generation::SUPER_XAVIX)
@@ -353,9 +346,14 @@ void xavix_adc_device::schedule_conversion()
 				? m_last_update_ticks + original_half_period(m_rate_select) - m_original_phase
 				: m_original_completion_clock;
 		if (when)
-			m_conversion_timer->adjust(xavix_device::cpu_cycle_delay(clock(), when - current_clock()));
+		{
+			xavix_clock const master(*this);
+			m_conversion_timer->adjust(master.cpu_cycle_delay(when - master.now()));
+		}
 		else
+		{
 			m_conversion_timer->adjust(attotime::never);
+		}
 		return;
 	}
 
@@ -405,7 +403,7 @@ void xavix_adc_device::schedule_conversion()
 
 TIMER_CALLBACK_MEMBER(xavix_adc_device::conversion_tick)
 {
-	internal_update(current_clock());
+	internal_update(xavix_clock(*this).now());
 }
 
 void xavix_adc_device::internal_update(u64 now)

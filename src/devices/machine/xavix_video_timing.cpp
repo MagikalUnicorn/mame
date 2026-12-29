@@ -17,7 +17,7 @@
 #include "emu.h"
 #include "xavix_video.h"
 
-#include "xavix_soc.h"
+#include "cpu/m6502/xavix_clock.h"
 
 #include "util/multibyte.h"
 
@@ -132,7 +132,7 @@ void xavix_video_device::reset_video_timing()
 	m_video_counters = {};
 	m_video_counters.picture_x = config.left;
 	m_video_counters.picture_y = (config.top + (config.vertical_period + 2) / 2 - config.vertical_reference - 1) & 0x01ff;
-	m_video_counter_ticks = xavix_soc_device_base::rounded_master_clocks(*this, machine().time());
+	m_video_counter_ticks = xavix_clock(*this).now();
 	schedule_picture_irqs();
 }
 
@@ -284,7 +284,7 @@ void xavix_video_device::sync_video_counters(read_or_write access, bool notify_i
 {
 	// A SuperXaviX CPU write takes effect after this clock's counter
 	// reloads and comparisons have sampled the old register values.
-	u64 ticks = xavix_soc_device_base::rounded_master_clocks(*this, machine().time());
+	u64 ticks = xavix_clock(*this).now();
 	if (type() == SUPERXAVIX_VIDEO && access == read_or_write::WRITE && machine().scheduler().currently_executing())
 		++ticks;
 	if (ticks <= m_video_counter_ticks)
@@ -352,7 +352,7 @@ bool xavix_video_device::advance_arena(counter_config const &config, video_count
 xavix_video_device::picture_event_delays xavix_video_device::predict_picture_delays(u32 events) const
 {
 	counter_config const config = counter_parameters();
-	u64 const now = std::max(m_video_counter_ticks, xavix_soc_device_base::rounded_master_clocks(*this, machine().time()));
+	u64 const now = std::max(m_video_counter_ticks, xavix_clock(*this).now());
 	video_counters counters = m_video_counters;
 	arena_state arena = m_arena;
 	if (events & PREDICT_ARENA)
@@ -739,7 +739,7 @@ u8 xavix_video_device::arena_ctrl_r()
 	bool pending = m_arena_irq_pending;
 	if (machine().side_effects_disabled())
 	{
-		u64 const ticks = xavix_soc_device_base::rounded_master_clocks(*this, machine().time());
+		u64 const ticks = xavix_clock(*this).now();
 		if (ticks > m_video_counter_ticks)
 			pending |= advance_arena(counter_parameters(), counters, arena, ticks - m_video_counter_ticks) && (m_arena_ctrl & ARENA_IRQ_ENABLE);
 	}

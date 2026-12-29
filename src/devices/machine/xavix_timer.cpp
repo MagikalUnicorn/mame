@@ -16,9 +16,9 @@
 #include "emu.h"
 #include "xavix_timer.h"
 
-#include "xavix_soc.h"
+#include "cpu/m6502/xavix_clock.h"
 
-#include "cpu/m6502/xavix.h"
+#include <algorithm>
 
 #define LOG_TIMER (1U << 1)
 #define VERBOSE 0
@@ -72,7 +72,7 @@ void xavix_timer_device::device_reset()
 	m_count = (m_generation == xavix_generation::ORIGINAL) ? 0xff : 0;
 	m_mode = 0;
 	m_prescaler_count = 0;
-	m_last_clock = current_clock();
+	m_last_clock = xavix_clock(*this).now();
 	m_timer->enable(false);
 	update_irq();
 }
@@ -98,11 +98,6 @@ u32 xavix_timer_device::clocks_to_tick() const
 		return period - ((prescaler_phase() + period / 2) & (period - 1));
 	}
 	return m_prescaler_count + 1;
-}
-
-u64 xavix_timer_device::current_clock() const
-{
-	return xavix_soc_device_base::rounded_master_clocks(*this, machine().time());
 }
 
 u8 xavix_timer_device::access_phase(read_or_write access)
@@ -177,7 +172,7 @@ void xavix_timer_device::advance_ticks(u8 &control, u8 &count, u64 ticks) const
 
 void xavix_timer_device::synchronize(u8 phase, bool notify_irq)
 {
-	u64 const now = current_clock() + phase;
+	u64 const now = xavix_clock(*this).now() + phase;
 	if (now <= m_last_clock)
 		return;
 
@@ -208,8 +203,9 @@ void xavix_timer_device::schedule_timer(u8 phase)
 			// Latch the timer request on the first CPU cycle at or after underflow.
 			// A callback between cycles can otherwise advance COUNT before the
 			// preceding CPU read, making the counter depend on the IRQ enable bit.
-			u64 const clocks = terminal_clock() - (current_clock() + phase);
-			m_timer->adjust(xavix_device::cpu_cycle_delay(clock(), clocks), phase);
+			xavix_clock const master(*this);
+			u64 const clocks = terminal_clock() - (master.now() + phase);
+			m_timer->adjust(master.cpu_cycle_delay(clocks), phase);
 		}
 		else
 		{
@@ -223,7 +219,7 @@ void xavix_timer_device::schedule_timer(u8 phase)
 u8 xavix_timer_device::status_r()
 {
 	if (machine().side_effects_disabled())
-		return current_counter(current_clock()).control;
+		return current_counter(xavix_clock(*this).now()).control;
 	synchronize(access_phase(read_or_write::READ));
 	LOGMASKED(LOG_TIMER, "%s: status_r %02x\n", machine().describe_context(), m_ctrl);
 	return m_ctrl;
@@ -299,7 +295,7 @@ void xavix_timer_device::prescaler_w(u8 data)
 u8 xavix_timer_device::count_r()
 {
 	if (machine().side_effects_disabled())
-		return current_counter(current_clock()).count;
+		return current_counter(xavix_clock(*this).now()).count;
 	synchronize(access_phase(read_or_write::READ));
 	return m_count;
 }

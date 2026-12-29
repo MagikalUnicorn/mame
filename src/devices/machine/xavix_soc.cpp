@@ -231,7 +231,7 @@ void xavix_soc_device::device_add_mconfig(machine_config &config)
 	m_timer->access_phase_callback().set(m_maincpu, FUNC(xavix_device::bus_phase));
 	m_adc->access_phase_callback().set(m_maincpu, FUNC(xavix_device::bus_phase));
 	m_adc->wait_callback().set(m_bus, FUNC(xavix_bus_device::cpu_wait_r));
-	m_math->access_clock_callback().set([this] () { return rounded_master_clocks(*this, machine().time()) + m_maincpu->bus_phase(); });
+	m_math->access_clock_callback().set([this] () { return xavix_clock(*this).now() + m_maincpu->bus_phase(); });
 	m_math->open_bus_callback().set([this] () { return m_cpu_data; });
 	m_intc->set_source_update_callback(m_adc, FUNC(xavix_adc_device::synchronize_result));
 	m_intc->open_bus_callback().set([this] () { return m_cpu_data; });
@@ -453,7 +453,7 @@ u64 superxavix_soc_device::peripheral_clock(device_t const &source) const
 		if (now != ~u64(0))
 			return now;
 	}
-	return rounded_master_clocks(source, machine().time());
+	return xavix_clock(source).now();
 }
 
 u64 superxavix_soc_device::shared_clock() const
@@ -463,7 +463,7 @@ u64 superxavix_soc_device::shared_clock() const
 		return ~u64(0);
 
 	// A clock change can leave the CPU partway through a peripheral cycle.
-	u64 const now = rounded_master_clocks(*this, machine().time());
+	u64 const now = xavix_clock(*this).now();
 	return m_maincpu->local_time() <= clocks_to_attotime(now) ? now : ~u64(0);
 }
 
@@ -570,7 +570,7 @@ void superxavix_soc_device::schedule_wakeup(u64 when)
 
 TIMER_CALLBACK_MEMBER(superxavix_soc_device::peripheral_wakeup)
 {
-	schedule_wakeup(internal_update(rounded_master_clocks(*this, machine().time())));
+	schedule_wakeup(internal_update(xavix_clock(*this).now()));
 }
 
 //-------------------------------------------------
