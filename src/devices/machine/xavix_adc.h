@@ -60,32 +60,40 @@ private:
 		u64 end;
 	};
 
+	void begin_step();
+	TIMER_CALLBACK_MEMBER(conversion_tick);
 	u8 data_r();
+	u8 status() const;
 	u8 ctrl_r();
-	void ctrl_w(u8 data);
+	void latch_control(u8 data);
 	u8 rate_select_r();
-	void rate_select_w(u8 data);
 	u8 tablet_ctrl_r();
 	void tablet_ctrl_w(u8 data);
-
 	u8 sample_input();
-	access_time access_clocks();
-	void begin_step();
+	void update_irq();
+
+	// Original XaviX
+	access_time original_access_clocks();
+	void original_ctrl_w(u8 data);
+	void original_rate_select_w(u8 data);
+	void start_original(bool busy);
 	u32 original_half_period(u8 rate) const;
 	std::pair<u32, u32> original_period_and_phase() const;
 	void change_original_rate(u8 previous);
 	void schedule_original_completion();
 	void check_original_completion(u64 now);
-	void advance_original(u64 clocks);
+	void synchronize_original(u64 now);
+	void schedule_original_timer();
+
+	// XaviX2000 and SuperXaviX
+	u64 access_clock() const;
+	void ctrl_w(u8 data);
+	void rate_select_w(u8 data);
 	u32 clocks_to_phase(u32 phase) const;
 	u32 clocks_to_completion() const;
 	void advance(u64 clocks);
-	void start_conversion(bool busy);
 	void synchronize(u64 now, bool notify_irq = true);
 	void schedule_conversion();
-	void update_irq();
-	u8 status() const;
-	TIMER_CALLBACK_MEMBER(conversion_tick);
 
 	devcb_read_line m_wait_cb;
 	devcb_read8 m_access_phase_cb;
@@ -97,23 +105,30 @@ private:
 	u8 m_result;
 	u8 m_converter_result;
 	u8 m_converter_sample;
-	u8 m_converter_state;
 	u8 m_ctrl;
 	u8 m_rate_select;
 	u8 m_tablet_ctrl;
-	u8 m_clock_phase;
-	u16 m_original_phase;
 	u16 m_countdown;
 	bool m_request_pending;
-	bool m_conversion_pulse;
 	bool m_result_pending;
 	bool m_capture_edge;
 	u64 m_last_update_ticks;
 	emu_timer *m_conversion_timer;
+
+	// Original XaviX
+	u16 m_original_phase;
+	u64 m_original_completion_clock;
+
+	// XaviX2000 and SuperXaviX
+	u8 m_converter_state;
+	u8 m_clock_phase;
+	bool m_conversion_pulse;
+
+	// SuperXaviX peripheral scheduling
 	device_delegate<u64 (u64)> m_update_cb;
 	u64 m_update_order;
 	u64 m_next_conversion;
-	u64 m_original_completion_clock;
+
 	sound_stream *m_audio_stream;
 	std::array<u8, 8> m_audio_channel;
 	std::array<u8, 8> m_audio_sample;
