@@ -4510,6 +4510,7 @@ if MACHINES["XAVIX_SOC"] then
 		MAME_DIR .. "src/devices/machine/xavix_bus.h",
 		MAME_DIR .. "src/devices/machine/xavix2000_bus.cpp",
 		MAME_DIR .. "src/devices/machine/superxavix_bus.cpp",
+		MAME_DIR .. "src/devices/machine/superxavix_deadline.h",
 		MAME_DIR .. "src/devices/machine/xavix_intc.cpp",
 		MAME_DIR .. "src/devices/machine/xavix_intc.h",
 		MAME_DIR .. "src/devices/machine/xavix_video.cpp",

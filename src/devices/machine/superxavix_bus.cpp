@@ -38,6 +38,7 @@ superxavix_bus_device::superxavix_bus_device(const machine_config &mconfig, cons
 	, m_grant_timer(nullptr)
 	, m_update_order(0)
 	, m_dispatching(false)
+	, m_next_grant(0)
 {
 }
 

@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include "superxavix_deadline.h"
 #include "xavix_generation.h"
 
 #include <array>
@@ -33,7 +34,7 @@ public:
 	u64 sample_bus_clock() const { return m_sample_bus_clock; }
 
 	// SuperXaviX peripheral scheduling
-	std::pair<u64, u64> next_update() const { return { m_update_order ? m_next_request : ~u64(0), m_update_order }; }
+	superxavix_deadline next_update() const { return { m_next_request, m_update_order }; }
 	void internal_update(u64 now);
 
 protected:

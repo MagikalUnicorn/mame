@@ -477,15 +477,14 @@ u64 superxavix_soc_device::shared_clock() const
 
 auto superxavix_soc_device::next_update() const -> pending_update
 {
-	// Order requests at the same master clock by their issue sequence.
 	auto const bus = m_bus->next_update();
 	auto const sound = m_sound->next_update();
 	auto const adc = m_adc->next_update();
 	if (bus <= sound && bus <= adc)
-		return { bus.first, peripheral::BUS };
+		return { bus.clock, peripheral::BUS };
 	if (sound <= adc)
-		return { sound.first, peripheral::SOUND };
-	return { adc.first, peripheral::ADC };
+		return { sound.clock, peripheral::SOUND };
+	return { adc.clock, peripheral::ADC };
 }
 
 bool superxavix_soc_device::slice_start(u64 &start, u64 &deadline)

@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include "superxavix_deadline.h"
 #include "xavix_video.h"
 
 #include <array>
@@ -208,7 +209,7 @@ public:
 	void sprite_request();
 
 	// Peripheral scheduling
-	std::pair<u64, u64> next_update() const { return { m_update_order ? m_next_grant : ~u64(0), m_update_order }; }
+	superxavix_deadline next_update() const { return { m_next_grant, m_update_order }; }
 	void internal_update(u64 now);
 
 protected:
