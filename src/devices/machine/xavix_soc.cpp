@@ -210,34 +210,42 @@ void superxavix_soc_device::superxavix_lowbus_map(address_map &map)
 void xavix_soc_device::device_add_mconfig(machine_config &config)
 {
 	XAVIX_BUS(config, m_bus, DERIVED_CLOCK(1, 1));
+
 	XAVIX(config, m_maincpu, DERIVED_CLOCK(1, xavix_device::CLOCK_DIVIDER));
-	m_maincpu->set_bus_read_callback(*this, FUNC(xavix_soc_device::cpu_bus_read));
-	XAVIX_VIDEO(config, m_video, DERIVED_CLOCK(1, 1));
-	m_video->set_tilemap_enable_callback(m_bus, FUNC(xavix_bus_device::update_bus_demand));
-	m_maincpu->write_wait_callback().set(m_bus, FUNC(xavix_bus_device::cpu_wait_r));
-	m_maincpu->set_bus_write_callback(*this, FUNC(xavix_soc_device::cpu_bus_write));
 	m_maincpu->set_addrmap(AS_PROGRAM, *this, &xavix_soc_device::legacy_program_map);
 	m_maincpu->set_addrmap(xavix_device::AS_LOW_BUS, *this, &xavix_soc_device::xavix_lowbus_map);
-	configure_common(config, xavix_generation::ORIGINAL);
-	m_bus->set_clients(m_video, m_sound, m_dma);
+	m_maincpu->set_bus_read_callback(*this, FUNC(xavix_soc_device::cpu_bus_read));
+	m_maincpu->set_bus_write_callback(*this, FUNC(xavix_soc_device::cpu_bus_write));
+	m_maincpu->write_wait_callback().set(m_bus, FUNC(xavix_bus_device::cpu_wait_r));
+
+	XAVIX_VIDEO(config, m_video, DERIVED_CLOCK(1, 1));
+	m_video->set_tilemap_enable_callback(m_bus, FUNC(xavix_bus_device::update_bus_demand));
 	m_video->sprite_dma_source_callback().set([this] (offs_t offset) -> u8
 	{
 		m_bus->sprite_access();
 		return m_lowbus.read_byte(offset);
 	});
 
+	configure_common(config, xavix_generation::ORIGINAL);
+
+	m_bus->set_clients(m_video, m_sound, m_dma);
+	m_bus->graphics_read_callback().set(*this, FUNC(xavix_soc_device::read_external_data));
+	m_bus->cpu_phase_callback().set(m_maincpu, FUNC(xavix_device::bus_phase));
+	m_bus->external_access_clocks_callback().set(FUNC(xavix_soc_device::external_access_clocks));
+
 	// Bus waits can leave the next CPU access partway through a cycle.
 	m_timer->access_phase_callback().set(m_maincpu, FUNC(xavix_device::bus_phase));
 	m_adc->access_phase_callback().set(m_maincpu, FUNC(xavix_device::bus_phase));
 	m_adc->wait_callback().set(m_bus, FUNC(xavix_bus_device::cpu_wait_r));
+
 	m_math->access_clock_callback().set([this] () { return xavix_clock(*this).now() + m_maincpu->bus_phase(); });
 	m_math->open_bus_callback().set([this] () { return m_cpu_data; });
+
 	m_intc->set_source_update_callback(m_adc, FUNC(xavix_adc_device::synchronize_result));
 	m_intc->open_bus_callback().set([this] () { return m_cpu_data; });
+
 	m_sound->sample_read_callback().set(FUNC(xavix_soc_device::sound_data_r));
-	m_bus->graphics_read_callback().set(*this, FUNC(xavix_soc_device::read_external_data));
-	m_bus->cpu_phase_callback().set(m_maincpu, FUNC(xavix_device::bus_phase));
-	m_bus->external_access_clocks_callback().set(FUNC(xavix_soc_device::external_access_clocks));
+
 	m_dma->set_read_clocks_callback(m_bus, FUNC(xavix_bus_device::dma_read_clocks));
 	m_dma->completion_clocks_callback().set(m_bus, FUNC(xavix_bus_device::dma_completion_clocks));
 	m_dma->source_read_callback().set(FUNC(xavix_soc_device::dma_source_r));
@@ -252,14 +260,19 @@ void xavix_soc_device::device_add_mconfig(machine_config &config)
 void xavix2000_soc_device::device_add_mconfig(machine_config &config)
 {
 	XAVIX2000_BUS(config, m_bus, DERIVED_CLOCK(1, 1));
+
 	XAVIX2000(config, m_maincpu, DERIVED_CLOCK(1, xavix2000_device::CLOCK_DIVIDER));
-	m_maincpu->set_bus_read_callback(*this, FUNC(xavix2000_soc_device::cpu_bus_read));
-	XAVIX2000_VIDEO(config, m_video, DERIVED_CLOCK(1, 1));
 	m_maincpu->set_addrmap(AS_PROGRAM, *this, &xavix2000_soc_device::legacy_program_map);
 	m_maincpu->set_addrmap(xavix_device::AS_LOW_BUS, *this, &xavix2000_soc_device::xavix_lowbus_map);
-	configure_common(config, xavix_generation::XAVIX_2000);
+	m_maincpu->set_bus_read_callback(*this, FUNC(xavix2000_soc_device::cpu_bus_read));
+
+	XAVIX2000_VIDEO(config, m_video, DERIVED_CLOCK(1, 1));
 	m_video->sprite_dma_source_callback().set([this] (offs_t offset) -> u8 { return m_lowbus.read_byte(offset); });
+
+	configure_common(config, xavix_generation::XAVIX_2000);
+
 	m_sound->sample_read_callback().set(*this, FUNC(xavix_soc_device_base::read_banked_data_bypass));
+
 	m_dma->source_read_callback().set(*this, FUNC(xavix_soc_device_base::read_banked_data_bypass));
 	m_dma->destination_write_callback().set([this] (offs_t address, u8 data) { m_maincpu->write_banked_data_raw(address, data); });
 }
@@ -267,44 +280,55 @@ void xavix2000_soc_device::device_add_mconfig(machine_config &config)
 void superxavix_soc_device::device_add_mconfig(machine_config &config)
 {
 	SUPERXAVIX_BUS(config, m_bus, DERIVED_CLOCK(1, 1));
+
 	superxavix_device &cpu(SUPERXAVIX(config, m_maincpu, DERIVED_CLOCK(1, 1)));
-	superxavix_video_device &video(SUPERXAVIX_VIDEO(config, m_video, DERIVED_CLOCK(1, 1)));
 	cpu.set_addrmap(AS_PROGRAM, *this, &superxavix_soc_device::program_map);
 	cpu.set_addrmap(xavix_device::AS_LOW_BUS, *this, &superxavix_soc_device::superxavix_lowbus_map);
-	configure_common(config, xavix_generation::SUPER_XAVIX);
-	video.sprite_dma_source_callback().set([this] (offs_t offset) -> u8 { return m_lowbus.read_byte(offset); });
-	for (u32 channel = 0; channel < 4; ++channel)
-		m_anport->set_counter_saturation(channel);
-	m_sound->sample_read_callback().set(*this, FUNC(xavix_soc_device_base::read_banked_data_bypass));
-	// General DMA always drives the external source address, including page zero.
-	m_dma->source_read_callback().set([this] (offs_t address) { return read_external_data(address); });
-	m_dma->destination_write_callback().set([this] (offs_t address, u8 data) { m_lowbus.write_byte(address, data); });
-
-	SUPERXAVIX_PIO(config, m_pio);
-	SUPERXAVIX_PLOTTER(config, m_plotter);
-	m_plotter->internal_read_callback().set([this] (offs_t address) { return m_lowbus.read_byte(address); });
-	m_plotter->internal_write_callback().set([this] (offs_t address, u8 data) { m_lowbus.write_byte(address, data); });
-	m_plotter->set_bus_request_callback(m_bus, FUNC(superxavix_bus_device::schedule_bus));
-	m_bus->set_clients(m_video, m_sound, m_dma, m_plotter);
-	cpu.set_slice_start_callback(*this, FUNC(superxavix_soc_device::slice_start));
-	cpu.set_internal_update_callback(*this, FUNC(superxavix_soc_device::internal_update));
-	cpu.set_slice_end_callback(*this, FUNC(superxavix_soc_device::slice_end));
-	m_bus->set_update_callback(*this, FUNC(superxavix_soc_device::request_update));
-	m_sound->set_update_callback(*this, FUNC(superxavix_soc_device::request_update));
-	m_bus->set_clock_callback(*this, FUNC(superxavix_soc_device::peripheral_clock));
-	m_sound->set_clock_callback(*this, FUNC(superxavix_soc_device::peripheral_clock));
-	m_adc->set_update_callback(*this, FUNC(superxavix_soc_device::request_update));
-	m_pio->legacy_input_callback().set(m_io, FUNC(xavix_io_device::external_input_r));
-	m_pio->legacy_output_callback().set(m_io, FUNC(xavix_io_device::external_output_w));
-	cpu.set_memory_control_callback(*this, FUNC(superxavix_soc_device::memory_control_r));
 	cpu.set_drc_ram(m_mainram);
+
+	cpu.set_memory_control_callback(*this, FUNC(superxavix_soc_device::memory_control_r));
 	cpu.set_internal_grant_callback(m_bus, FUNC(superxavix_bus_device::cpu_internal_grant));
 	cpu.set_internal_block_grant_callback(m_bus, FUNC(superxavix_bus_device::cpu_internal_block_grant));
 	cpu.set_external_grant_callback(m_bus, FUNC(superxavix_bus_device::cpu_external_grant));
 	cpu.set_burst_clocks_callback(m_bus, FUNC(superxavix_bus_device::cpu_burst_clocks));
-	m_sound->set_bus_request_callback(m_bus, FUNC(superxavix_bus_device::sound_request));
-	m_bus->set_memory_control_callback(*this, FUNC(superxavix_soc_device::memory_control_r));
+
+	cpu.set_slice_start_callback(*this, FUNC(superxavix_soc_device::slice_start));
+	cpu.set_internal_update_callback(*this, FUNC(superxavix_soc_device::internal_update));
+	cpu.set_slice_end_callback(*this, FUNC(superxavix_soc_device::slice_end));
+
+	superxavix_video_device &video(SUPERXAVIX_VIDEO(config, m_video, DERIVED_CLOCK(1, 1)));
+	video.sprite_dma_source_callback().set([this] (offs_t offset) -> u8 { return m_lowbus.read_byte(offset); });
 	video.set_sprite_request_callback(m_bus, FUNC(superxavix_bus_device::sprite_request));
+
+	configure_common(config, xavix_generation::SUPER_XAVIX);
+
+	SUPERXAVIX_PIO(config, m_pio);
+	m_pio->legacy_input_callback().set(m_io, FUNC(xavix_io_device::external_input_r));
+	m_pio->legacy_output_callback().set(m_io, FUNC(xavix_io_device::external_output_w));
+
+	SUPERXAVIX_PLOTTER(config, m_plotter);
+	m_plotter->internal_read_callback().set([this] (offs_t address) { return m_lowbus.read_byte(address); });
+	m_plotter->internal_write_callback().set([this] (offs_t address, u8 data) { m_lowbus.write_byte(address, data); });
+	m_plotter->set_bus_request_callback(m_bus, FUNC(superxavix_bus_device::schedule_bus));
+
+	m_bus->set_clients(m_video, m_sound, m_dma, m_plotter);
+	m_bus->set_memory_control_callback(*this, FUNC(superxavix_soc_device::memory_control_r));
+	m_bus->set_clock_callback(*this, FUNC(superxavix_soc_device::peripheral_clock));
+	m_bus->set_update_callback(*this, FUNC(superxavix_soc_device::request_update));
+
+	m_adc->set_update_callback(*this, FUNC(superxavix_soc_device::request_update));
+
+	for (u32 channel = 0; channel < 4; ++channel)
+		m_anport->set_counter_saturation(channel);
+
+	m_sound->sample_read_callback().set(*this, FUNC(xavix_soc_device_base::read_banked_data_bypass));
+	m_sound->set_bus_request_callback(m_bus, FUNC(superxavix_bus_device::sound_request));
+	m_sound->set_clock_callback(*this, FUNC(superxavix_soc_device::peripheral_clock));
+	m_sound->set_update_callback(*this, FUNC(superxavix_soc_device::request_update));
+
+	// General DMA always drives the external source address, including page zero.
+	m_dma->source_read_callback().set([this] (offs_t address) { return read_external_data(address); });
+	m_dma->destination_write_callback().set([this] (offs_t address, u8 data) { m_lowbus.write_byte(address, data); });
 	m_dma->set_bus_request_callback(m_bus, FUNC(superxavix_bus_device::dma_request));
 }
 
