@@ -2498,7 +2498,9 @@ u8 xavix_ekara_state::ekara_bus_r(offs_t offset)
 		return m_cartslot->read_cart(BIT(offset, 0, select));
 	if (BIT(offset, select - 1))
 		return m_rom[0x600000 | (offset & 0x1fffff)];
-	return m_cartslot->read_aux(offset & 0x7fffff, m_soc->external_bus_data());
+	if (auto const data = m_cartslot->read_aux(offset & 0x7fffff))
+		return *data;
+	return m_soc->external_bus_data();
 }
 
 void xavix_ekara_state::xavix_ekara_base(machine_config &config)

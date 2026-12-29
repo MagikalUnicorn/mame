@@ -102,9 +102,9 @@ uint8_t xavix_cart_slot_device::read_cart(offs_t offset)
 	return m_cart->read_cart(offset);
 }
 
-uint8_t xavix_cart_slot_device::read_aux(offs_t offset, uint8_t data)
+std::optional<uint8_t> xavix_cart_slot_device::read_aux(offs_t offset)
 {
-	return m_cart->read_aux(offset, data);
+	return m_cart->read_aux(offset);
 }
 
 void xavix_cart_slot_device::write_cart(offs_t offset, uint8_t data)

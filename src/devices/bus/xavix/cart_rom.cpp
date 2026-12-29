@@ -159,13 +159,15 @@ void xavix_rom_i2c_base_device::write_cart(offs_t offset, uint8_t data)
 
 uint8_t xavix_rom_i2c_base_device::read_cart(offs_t offset)
 {
-	return read_aux(offset, xavix_rom_plain_device::read_cart(offset));
+	if (auto const data = read_aux(offset))
+		return *data;
+	return xavix_rom_plain_device::read_cart(offset);
 }
 
-uint8_t xavix_rom_i2c_base_device::read_aux(offs_t offset, uint8_t data)
+std::optional<uint8_t> xavix_rom_i2c_base_device::read_aux(offs_t offset)
 {
 	if (!(m_buscontrol[1] & 0x08) || (offset != 0x5fffff))
-		return data;
+		return std::nullopt;
 
 	if (!machine().side_effects_disabled())
 		LOGMASKED(LOG_I2C, "%s: I2C read %08x\n", machine().describe_context(), offset);
