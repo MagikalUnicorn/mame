@@ -470,7 +470,7 @@ void superxavix_bus_device::complete_transfer(external_transfer &transfer, u64 c
 	{
 		if (!m_dma->write_requested())
 			m_write_ready = cycle + 2;
-		m_dma->accept_read(transfer.address, lanes);
+		m_dma->accept_read(transfer.address, lanes, cycle);
 	}
 	else
 		complete_sound_read(transfer.client);

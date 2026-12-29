@@ -82,7 +82,7 @@ private:
 	u32 clocks_to_completion() const;
 	void advance(u64 clocks);
 	void start_conversion(bool busy);
-	void synchronize(u64 now);
+	void synchronize(u64 now, bool notify_irq = true);
 	void schedule_conversion();
 	void update_irq();
 	u8 status() const;

@@ -297,15 +297,18 @@ void xavix_adc_device::check_original_completion(u64 now)
 
 u64 xavix_adc_device::current_clock() const
 {
-	if (m_generation == xavix_generation::ORIGINAL)
-		return xavix_soc_device_base::rounded_master_clocks(*this, machine().time());
-	return attotime_to_clocks(machine().time());
+	return xavix_soc_device_base::rounded_master_clocks(*this, machine().time());
 }
 
 xavix_adc_device::access_time xavix_adc_device::access_clocks()
 {
-	// DMA can also access these registers, outside a CPU cycle.
 	u64 const now = current_clock();
+	// On SuperXaviX the converter samples the previous request on the
+	// write edge. A simultaneous Start waits for the next request latch.
+	if (m_generation == xavix_generation::SUPER_XAVIX)
+		return { now, now + 1 };
+
+	// DMA can also access these registers, outside a CPU cycle.
 	if (m_generation != xavix_generation::ORIGINAL || !machine().scheduler().currently_executing())
 		return { now, now };
 
@@ -313,7 +316,7 @@ xavix_adc_device::access_time xavix_adc_device::access_clocks()
 	return { begin, begin + m_wait_cb() };
 }
 
-void xavix_adc_device::synchronize(u64 now)
+void xavix_adc_device::synchronize(u64 now, bool notify_irq)
 {
 	// A CPU register access can precede a timer callback that already ran a
 	// few clocks ahead. Keep the synchronized position monotonic.
@@ -330,7 +333,7 @@ void xavix_adc_device::synchronize(u64 now)
 	}
 	// A masked conversion cannot change the IRQ line. Reasserting its
 	// inactive level on every camera sample would synchronise the CPU.
-	if (m_generation != xavix_generation::ORIGINAL && BIT(m_ctrl, 5))
+	if (notify_irq && m_generation != xavix_generation::ORIGINAL && BIT(m_ctrl, 5))
 		update_irq();
 }
 
@@ -402,7 +405,7 @@ void xavix_adc_device::schedule_conversion()
 
 TIMER_CALLBACK_MEMBER(xavix_adc_device::conversion_tick)
 {
-	internal_update(m_generation == xavix_generation::SUPER_XAVIX ? xavix_soc_device_base::rounded_master_clocks(*this, machine().time()) : current_clock());
+	internal_update(current_clock());
 }
 
 void xavix_adc_device::internal_update(u64 now)
@@ -452,7 +455,8 @@ void xavix_adc_device::ctrl_w(u8 data)
 	// later edge, even if the previous conversion was still busy.
 	access_time const access = access_clocks();
 	bool const busy = access.begin < m_original_completion_clock;
-	synchronize(access.end);
+	// Publish only the final IRQ level if completion and acknowledgement coincide.
+	synchronize(access.end, false);
 	// Bit 7 acknowledges the pending IRQ. Start alone leaves it pending.
 	u8 const previous = m_ctrl;
 	m_ctrl = (BIT(data, 7) ? 0 : (m_ctrl & 0x80)) | (data & 0x3f);

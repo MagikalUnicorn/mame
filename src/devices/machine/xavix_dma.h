@@ -45,7 +45,7 @@ public:
 	bool write_requested() const { return buffered() && (m_buffer_read != (m_src[0] & 7)); }
 	u32 source_address() const;
 	u8 burst_length() const;
-	void accept_read(u32 address, u8 lanes);
+	void accept_read(u32 address, u8 lanes, u64 cycle);
 	void accept_write();
 
 protected:
@@ -55,6 +55,7 @@ protected:
 
 private:
 	bool buffered() const { return m_generation == xavix_generation::SUPER_XAVIX; }
+	bool source_read_this_clock() const;
 	u8 ctrl_r();
 	void ctrl_w(u8 data);
 	u8 src_r(offs_t offset);
@@ -68,9 +69,11 @@ private:
 	void write_destination(u8 data);
 	void schedule_transfer(bool start = false);
 	void complete_transfer(bool acknowledge = false);
+	bool irq_enabled() const;
 	void update_irq();
 	TIMER_CALLBACK_MEMBER(transfer_tick);
 	TIMER_CALLBACK_MEMBER(completion_tick);
+	TIMER_CALLBACK_MEMBER(clear_irq);
 
 	xavix_generation const m_generation;
 	device_delegate<void ()> m_bus_request_cb;
@@ -87,6 +90,9 @@ private:
 	u8 m_mode;
 	std::array<u8, 4> m_buffer;
 	u8 m_buffer_read;
+	u64 m_source_read_clock;
+	std::array<u8, 3> m_previous_src;
+	std::array<u8, 2> m_previous_len;
 	u8 m_pending_data;
 	bool m_external_release;
 	bool m_source_latched;
@@ -94,6 +100,7 @@ private:
 	bool m_destination_written;
 	emu_timer *m_transfer_timer;
 	emu_timer *m_completion_timer;
+	emu_timer *m_irq_clear_timer;
 };
 
 DECLARE_DEVICE_TYPE(XAVIX_DMA, xavix_dma_device)

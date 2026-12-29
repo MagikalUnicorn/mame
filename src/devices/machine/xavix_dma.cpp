@@ -50,6 +50,7 @@ xavix_dma_device::xavix_dma_device(const machine_config &mconfig, const char *ta
 	, m_external_release(false)
 	, m_transfer_timer(nullptr)
 	, m_completion_timer(nullptr)
+	, m_irq_clear_timer(nullptr)
 {
 }
 
@@ -80,8 +81,12 @@ void xavix_dma_device::device_start()
 		if (m_bus_request_cb.isnull())
 			throw emu_fatalerror("%s: Missing SuperXaviX DMA bus request callback", tag());
 
+		m_irq_clear_timer = timer_alloc(FUNC(xavix_dma_device::clear_irq), this);
 		save_item(NAME(m_buffer));
 		save_item(NAME(m_buffer_read));
+		save_item(NAME(m_source_read_clock));
+		save_item(NAME(m_previous_src));
+		save_item(NAME(m_previous_len));
 	}
 	if (m_generation != xavix_generation::XAVIX_2000)
 		m_completion_timer = timer_alloc(FUNC(xavix_dma_device::completion_tick), this);
@@ -105,6 +110,9 @@ void xavix_dma_device::device_reset()
 	m_mode = 0;
 	m_buffer.fill(0);
 	m_buffer_read = 0;
+	m_source_read_clock = ~u64(0);
+	m_previous_src.fill(0);
+	m_previous_len.fill(0);
 	m_pending_data = 0;
 	m_source_latched = false;
 	m_in_destination_callback = false;
@@ -113,6 +121,8 @@ void xavix_dma_device::device_reset()
 		m_transfer_timer->enable(false);
 	if (m_completion_timer)
 		m_completion_timer->enable(false);
+	if (m_irq_clear_timer)
+		m_irq_clear_timer->enable(false);
 	update_irq();
 }
 
@@ -127,7 +137,15 @@ void xavix_dma_device::ctrl_w(u8 data)
 {
 	LOG("%s: dma_ctrl_w %02x\n", machine().describe_context(), data);
 
-	if (BIT(data, 7) || !BIT(data, 6))
+	// On SuperXaviX the old enable still qualifies completion on the write
+	// edge. Disabling without acknowledging clears the flag one edge later.
+	if (buffered() && (data & 0xc0))
+		m_irq_clear_timer->enable(false);
+	if (buffered() && BIT(m_ctrl, 6) && !(data & 0xc0))
+	{
+		m_irq_clear_timer->adjust(clocks_to_attotime(2));
+	}
+	else if (BIT(data, 7) || !BIT(data, 6))
 	{
 		m_ctrl &= ~0x80;
 		if (m_completion_timer && m_completion_timer->enabled())
@@ -168,14 +186,25 @@ void xavix_dma_device::ctrl_w(u8 data)
 	}
 }
 
+// A CPU register access and an external DMA read can share a clock.
+// Reads see the old counters. Writes take priority over the update
+// of the addressed counter, including the carry into its other bytes.
+bool xavix_dma_device::source_read_this_clock() const
+{
+	return buffered() && machine().scheduler().currently_executing()
+			&& m_source_read_clock == xavix_soc_device_base::rounded_master_clocks(*this, machine().time());
+}
+
 u8 xavix_dma_device::src_r(offs_t offset)
 {
-	return m_src[offset];
+	return source_read_this_clock() ? m_previous_src[offset] : m_src[offset];
 }
 
 void xavix_dma_device::src_w(offs_t offset, u8 data)
 {
 	LOG("%s: dma_src_w (%02x) %02x\n", machine().describe_context(), offset, data);
+	if (source_read_this_clock())
+		m_src = m_previous_src;
 	m_src[offset] = data;
 	if (!offset && buffered())
 		m_buffer_read = data & 7;
@@ -196,12 +225,14 @@ void xavix_dma_device::dst_w(offs_t offset, u8 data)
 
 u8 xavix_dma_device::len_r(offs_t offset)
 {
-	return m_len[offset];
+	return source_read_this_clock() ? m_previous_len[offset] : m_len[offset];
 }
 
 void xavix_dma_device::len_w(offs_t offset, u8 data)
 {
 	LOG("%s: dma_len_w (%02x) %02x\n", machine().describe_context(), offset, data);
+	if (source_read_this_clock())
+		m_len = m_previous_len;
 	bool const empty = !get_u16le(m_len.data());
 	m_len[offset] = data & (offset ? 0x7f : 0xff);
 	if (!buffered())
@@ -235,7 +266,7 @@ u8 xavix_dma_device::burst_length() const
 	return std::min<u16>(get_u16le(m_len.data()), 4 - (m_src[0] & 3));
 }
 
-void xavix_dma_device::accept_read(u32 address, u8 lanes)
+void xavix_dma_device::accept_read(u32 address, u8 lanes, u64 cycle)
 {
 	assert(lanes == 1 || lanes == 2);
 	u16 const length = get_u16le(m_len.data());
@@ -254,6 +285,9 @@ void xavix_dma_device::accept_read(u32 address, u8 lanes)
 	}
 	else
 		m_buffer[(source & 2) | BIT(address, 0)] = m_source_read_cb(address);
+	m_source_read_clock = cycle;
+	m_previous_src = m_src;
+	m_previous_len = m_len;
 	put_u24le(m_src.data(), (source + count) & 0xffffff);
 	put_u16le(m_len.data(), length - count);
 
@@ -323,14 +357,25 @@ void xavix_dma_device::schedule_transfer(bool start)
 void xavix_dma_device::complete_transfer(bool acknowledge)
 {
 	m_ctrl &= ~0x01;
-	if (BIT(m_ctrl, 6) && !acknowledge)
+	if (irq_enabled() && !acknowledge)
 		m_ctrl |= 0x80;
 	update_irq();
 }
 
+bool xavix_dma_device::irq_enabled() const
+{
+	return BIT(m_ctrl, 6) || (m_irq_clear_timer && m_irq_clear_timer->enabled());
+}
+
 void xavix_dma_device::update_irq()
 {
-	m_irq_cb((m_ctrl & 0xc0) == 0xc0);
+	m_irq_cb(BIT(m_ctrl, 7) && irq_enabled());
+}
+
+TIMER_CALLBACK_MEMBER(xavix_dma_device::clear_irq)
+{
+	m_ctrl &= ~0x80;
+	update_irq();
 }
 
 TIMER_CALLBACK_MEMBER(xavix_dma_device::completion_tick)
