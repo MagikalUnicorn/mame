@@ -22,7 +22,7 @@ public:
 	template <typename... T> void set_clock_callback(T &&... args) { m_clock_cb.set(std::forward<T>(args)...); }
 
 	template <typename... T> void set_bus_request_callback(T &&... args) { m_bus_request_cb.set(std::forward<T>(args)...); }
-	void grant(bool envelope);
+	void accept_access(bool envelope);
 
 	auto sample_read_callback() { return m_sample_read_cb.bind(); }
 	auto irq_callback() { return m_irq_cb.bind(); }
@@ -295,11 +295,11 @@ private:
 
 	u64 current_clock() const;
 	void advance_bus(u64 now);
-	void schedule_read(u64 when, request_clock count);
+	void arm_request(u64 when, request_clock count);
 	void schedule_request(u64 now);
 	void check_wave_read(u32 voice);
 	TIMER_CALLBACK_MEMBER(request_tick);
-	void request_sample(request_type type, u32 address, u8 data = 0);
+	void request_access(request_type type, u32 address, u8 data = 0);
 	void advance_to(u64 now);
 	bool short_control_slot() const;
 	void advance_tempo(u32 voice_index, u32 first, u32 end, u64 clock);

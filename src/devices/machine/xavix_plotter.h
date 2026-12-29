@@ -25,12 +25,12 @@ public:
 
 	void map(address_map &map) ATTR_COLD;
 
-	bool requested() const { return m_request_address != NO_REQUEST; }
+	bool access_requested() const { return m_request_address != NO_REQUEST; }
 	u32 request_address() const { return m_request_address; }
-	bool write_requested() const { return requested() && m_write; }
-	u8 request_bytes() const { return requested() ? 2 - BIT(m_request_address, 0) : 0; }
+	bool write_requested() const { return access_requested() && m_write; }
+	u8 request_bytes() const { return access_requested() ? 2 - BIT(m_request_address, 0) : 0; }
 	void begin_access();
-	void accept(u8 bytes);
+	void accept_access(u8 bytes);
 
 protected:
 	// device_t implementation

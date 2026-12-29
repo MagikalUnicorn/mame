@@ -574,10 +574,10 @@ void xavix_sound_device::check_wave_read(u32 voice)
 
 	u64 const when = m_next_phase + (target - first) * (m_rate_divider + 1) - WAVE_CLOCK;
 	if (clocks_to_attotime(when) > machine().time() && when < m_next_request)
-		schedule_read(when, WAVE_CLOCK);
+		arm_request(when, WAVE_CLOCK);
 }
 
-void xavix_sound_device::schedule_read(u64 when, request_clock count)
+void xavix_sound_device::arm_request(u64 when, request_clock count)
 {
 	m_next_request = when;
 	m_request_clock = count;
@@ -619,13 +619,13 @@ void xavix_sound_device::schedule_request(u64 now)
 		else
 			continue;
 
-		schedule_read(edge - count, count);
+		arm_request(edge - count, count);
 		return;
 	}
 
 	// A command can activate another voice at the end of this scan.
 	if (std::ranges::any_of(m_voice, [] (voice_state const &v) { return v.command == COMMAND_START_PENDING || v.active || v.parameters_pending; }))
-		schedule_read(edge - (m_rate_divider + 1), SCAN_END_CLOCK);
+		arm_request(edge - (m_rate_divider + 1), SCAN_END_CLOCK);
 	else
 	{
 		m_update_order = 0;
@@ -649,21 +649,21 @@ void xavix_sound_device::internal_update(u64 now)
 	voice_state const &voice = m_voice[index];
 	if (count == PARAMETER_CLOCK && voice.parameters_pending && (!voice.output_ready || voice.active))
 	{
-		request_sample(BIT(m_frame_phase, 0) ? ENVELOPE_READ_HIGH : ENVELOPE_READ_LOW, descriptor_address(index, m_frame_phase));
+		request_access(BIT(m_frame_phase, 0) ? ENVELOPE_READ_HIGH : ENVELOPE_READ_LOW, descriptor_address(index, m_frame_phase));
 	}
 	else if (count == WAVE_CLOCK && voice.active && voice.output_ready)
 	{
 		wave_mode const mode = wave_mode(voice.wave_control & 3);
 		if (mode == WAVE_DIRECT)
 		{
-			request_sample(WAVE_READ, descriptor_address(index, DESCRIPTOR_WAVE_POSITION));
+			request_access(WAVE_READ, descriptor_address(index, DESCRIPTOR_WAVE_POSITION));
 		}
 		else if ((mode == WAVE_LOOPING_SAMPLE || mode == WAVE_ONE_SHOT_SAMPLE)
 				&& (voice.pitch_counter & 0xfffc) < (voice.wave_control & 0xfffc))
 		{
 			bool const end = (voice.wave_data >> 8) == SAMPLE_END;
 			if (!end || mode == WAVE_LOOPING_SAMPLE)
-				request_sample(WAVE_READ, (u32(voice.wave_data & 0xff) << 16) | (end ? voice.wave_loop : voice.wave_position));
+				request_access(WAVE_READ, (u32(voice.wave_data & 0xff) << 16) | (end ? voice.wave_loop : voice.wave_position));
 		}
 	}
 	else if (count == ENVELOPE_CLOCK && voice.active)
@@ -674,22 +674,22 @@ void xavix_sound_device::internal_update(u64 now)
 		if (m_frame_phase == WRITE_LEFT_ENVELOPE_ADDRESS_PHASE || m_frame_phase == FINISH_ENVELOPE_PHASE)
 		{
 			if (m_envelope.mode == ENVELOPE_LOOPING)
-				request_sample(ENVELOPE_WRITE, descriptor, u8(address));
+				request_access(ENVELOPE_WRITE, descriptor, u8(address));
 		}
 		else if (m_envelope.needs_read())
 		{
 			u32 const source = m_envelope.mode == ENVELOPE_DIRECT
 				? descriptor
 				: (u32(voice.envelope_state & 0xff) << 16) | address;
-			request_sample(right ? ENVELOPE_READ_HIGH : ENVELOPE_READ_LOW, source);
+			request_access(right ? ENVELOPE_READ_HIGH : ENVELOPE_READ_LOW, source);
 		}
 	}
 	schedule_request(now);
 }
 
-void xavix_sound_device::request_sample(request_type type, u32 address, u8 data)
+void xavix_sound_device::request_access(request_type type, u32 address, u8 data)
 {
-	// Each port holds one request until the arbiter returns its byte.
+	// Each port holds one request until the bus services it.
 	bool const envelope = type != WAVE_READ;
 	if (envelope)
 	{
@@ -710,7 +710,7 @@ void xavix_sound_device::request_sample(request_type type, u32 address, u8 data)
 	m_bus_request_cb(envelope, address);
 }
 
-void xavix_sound_device::grant(bool envelope)
+void xavix_sound_device::accept_access(bool envelope)
 {
 	u64 const now = current_clock();
 	advance_bus(now);

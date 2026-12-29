@@ -261,7 +261,7 @@ private:
 	void complete_transfer(external_transfer &transfer, u64 cycle);
 	void service_external(u64 cycle);
 	void arm_bus(u64 now);
-	void complete_sound_read(u16 client);
+	void complete_sound_access(u16 client);
 
 	required_device<superxavix_video_device> m_video;
 	required_device<xavix_sound_device> m_sound;

@@ -164,10 +164,10 @@ u16 superxavix_bus_device::pending_requests(u16 pending, u64 cycle) const
 
 inline ATTR_FORCE_INLINE u16 superxavix_bus_device::internal_requests(u64 cycle) const
 {
-	if (!m_internal_pending && !m_plotter->requested() && !m_video->sprite_dma_active() && !m_dma->write_requested())
+	if (!m_internal_pending && !m_plotter->access_requested() && !m_video->sprite_dma_active() && !m_dma->write_requested())
 		return 0;
 	u16 const blocked = cycle == m_internal_grant.last + 1 ? m_internal_blocked : 0;
-	u16 const plotter = (m_plotter->requested() && m_plotter->request_address() < 0x8000) ? PLOTTER : 0;
+	u16 const plotter = (m_plotter->access_requested() && m_plotter->request_address() < 0x8000) ? PLOTTER : 0;
 	u16 const requests = ((pending_requests(m_internal_pending, cycle) | plotter) & ~blocked)
 			| ((m_video->sprite_dma_active() && cycle >= m_sprite_ready) ? SPRITE : 0)
 			| ((m_dma->write_requested() && cycle >= m_write_ready) ? DMA : 0);
@@ -180,7 +180,7 @@ inline ATTR_FORCE_INLINE u16 superxavix_bus_device::internal_requests(u64 cycle)
 u16 superxavix_bus_device::external_requests(u64 cycle) const
 {
 	u16 const dma = (m_dma->active() && cycle >= m_read_ready && m_dma->read_requested()) ? DMA : 0;
-	u16 const plotter = (m_plotter->requested() && m_plotter->request_address() >= 0x8000) ? PLOTTER : 0;
+	u16 const plotter = (m_plotter->access_requested() && m_plotter->request_address() >= 0x8000) ? PLOTTER : 0;
 	u16 const requests = (pending_requests(m_external_pending, cycle) | dma | plotter) & ~m_burst.client;
 	if (m_external_grant.display_wait(cycle)
 			&& select_request(requests | DISPLAY, m_external_grant.priority(m_external, cycle), true) == DISPLAY)
@@ -193,7 +193,7 @@ bool superxavix_bus_device::cpu_internal_block_grant(u32 accesses, u32 clocks)
 	if (m_internal_pending)
 		return false;
 	if (!m_update_order && (m_grant_timer->enabled() || m_video->sprite_dma_active() || m_dma->active()
-			|| m_dma->write_requested() || m_plotter->requested()))
+			|| m_dma->write_requested() || m_plotter->access_requested()))
 		return false;
 
 	if (m_update_order || m_internal_grant.display_clocks)
@@ -316,7 +316,7 @@ void superxavix_bus_device::schedule_bus()
 void superxavix_bus_device::arm_bus(u64 now)
 {
 	bool const internal_dma = m_video->sprite_dma_active() || m_dma->write_requested();
-	bool const plotter = m_plotter->requested();
+	bool const plotter = m_plotter->access_requested();
 	bool const synchronize = internal_dma || m_dma->active() || plotter;
 
 	// A new request cannot displace the current beat. A sound request
@@ -400,12 +400,12 @@ void superxavix_bus_device::sound_request(bool envelope, u32 address)
 		arm_bus(now);
 }
 
-void superxavix_bus_device::complete_sound_read(u16 client)
+void superxavix_bus_device::complete_sound_access(u16 client)
 {
 	assert(client == WAVE || client == ENVELOPE);
 	m_external_pending &= ~client;
 	m_internal_pending &= ~client;
-	m_sound->grant(client == ENVELOPE);
+	m_sound->accept_access(client == ENVELOPE);
 }
 
 void superxavix_bus_device::begin_transfer(external_transfer &transfer, u16 client, u64 cycle)
@@ -466,7 +466,7 @@ void superxavix_bus_device::complete_transfer(external_transfer &transfer, u64 c
 		m_external.advance(m_external_grant.slot);
 	}
 	if (transfer.client == PLOTTER)
-		m_plotter->accept(std::min(transfer.remaining, count));
+		m_plotter->accept_access(std::min(transfer.remaining, count));
 	else if (transfer.client == DMA)
 	{
 		if (!m_dma->write_requested())
@@ -474,7 +474,7 @@ void superxavix_bus_device::complete_transfer(external_transfer &transfer, u64 c
 		m_dma->accept_read(transfer.address, lanes, cycle);
 	}
 	else
-		complete_sound_read(transfer.client);
+		complete_sound_access(transfer.client);
 
 	// DMA checks both enabled lanes for termination, even on an odd
 	// source. The plotter counts bytes from the requested address.
@@ -545,7 +545,7 @@ void superxavix_bus_device::internal_update(u64 cycle)
 				m_sprite_ready = cycle + 2;
 				break;
 			case PLOTTER:
-				m_plotter->accept(1);
+				m_plotter->accept_access(1);
 				break;
 			case DMA:
 				m_dma->accept_write();
@@ -554,7 +554,7 @@ void superxavix_bus_device::internal_update(u64 cycle)
 					m_read_ready = cycle + 3;
 				break;
 			default:
-				complete_sound_read(client);
+				complete_sound_access(client);
 				break;
 			}
 		}

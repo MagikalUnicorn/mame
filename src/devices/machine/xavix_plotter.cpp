@@ -175,7 +175,7 @@ void superxavix_plotter_device::update_request()
 
 void superxavix_plotter_device::begin_access()
 {
-	assert(requested());
+	assert(access_requested());
 	if (m_active)
 		return;
 
@@ -189,7 +189,7 @@ void superxavix_plotter_device::begin_access()
 	}
 }
 
-void superxavix_plotter_device::accept(u8 bytes)
+void superxavix_plotter_device::accept_access(u8 bytes)
 {
 	assert(bytes && bytes <= request_bytes());
 	begin_access();
