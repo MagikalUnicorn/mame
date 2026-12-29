@@ -63,7 +63,7 @@ void superxavix_device::execute_run()
 			{
 				m_PPC = m_NPC;
 				m_inst_state = m_IR | m_inst_state_base;
-				if (m_NPC < 0x4000 && m_drc && m_next_event >= m_clock_end - m_icount + 4 && execute_block())
+				if (m_NPC < ram_mapping::SIZE && m_drc && m_next_event >= m_clock_end - m_icount + 4 && execute_block())
 					continue;
 			}
 			do_exec_full();
@@ -254,6 +254,58 @@ void superxavix_device::observe_address(u32 address)
 bool superxavix_device::data_buffer_hit(u32 address) const
 {
 	return m_data_tag == (address & ~1U) && BIT(m_data_valid, address & 1);
+}
+
+void superxavix_device::ram_mapping::start(superxavix_device &cpu)
+{
+	// The SoC forwards instruction reads to the low bus. A program
+	// tap invalidates that assumption for all instruction aliases.
+	m_program = cpu.space(AS_PROGRAM).add_change_notifier([this] (read_or_write mode)
+	{
+		if (mode != read_or_write::WRITE)
+			m_fetch_disabled = true;
+	});
+	m_lowbus = cpu.space(AS_LOW_BUS).add_change_notifier([this] (read_or_write mode)
+	{
+		// An opcode in progress may access RAM again before the next block.
+		if (mode != read_or_write::WRITE)
+			m_readable = 0;
+		if (mode != read_or_write::READ)
+			m_writable = 0;
+		m_dirty = true;
+	});
+}
+
+bool superxavix_device::ram_mapping::prepare_block(superxavix_device &cpu)
+{
+	if (m_fetch_disabled)
+		return false;
+	if (!m_dirty)
+		return true;
+
+	// A handler on any byte excludes its page for that direction.
+	// The sound descriptor write tap still permits direct reads.
+	address_space &lowbus = cpu.space(AS_LOW_BUS);
+	u8 const *const ram = cpu.m_drc_ram.target();
+	m_dirty = false;
+	m_readable = m_writable = ~u64(0);
+	for (u32 i = 0; i < SIZE; ++i)
+	{
+		if (lowbus.get_write_ptr(i) != ram + i)
+			m_writable &= ~page(i);
+		if (lowbus.get_read_ptr(i) != ram + i)
+			m_readable &= ~page(i);
+	}
+	return true;
+}
+
+inline bool superxavix_device::ram_mapping::allows(u32 address, access_kind kind) const
+{
+	// Only bank zero overlays the bank registers on the shared RAM.
+	u16 const offset = u16(address);
+	if (offset >= SIZE || (address & ~1U) == 0xfe || (kind == access_kind::INSTRUCTION && m_fetch_disabled))
+		return false;
+	return kind == access_kind::WRITE ? writable(page(offset)) : readable(page(offset));
 }
 
 u8 superxavix_device::raw_instruction(u32 address)
@@ -508,16 +560,13 @@ u8 superxavix_device::memory_access(u32 address, access_kind kind, u8 data)
 				return 0;
 		}
 
-		// Check the mapping on the data clock. A program tap covers all
-		// instruction aliases, while low-bus taps exclude individual pages.
-		if (u16(address) < 0x4000 && (address & ~1U) != 0xfe && m_drc
-				&& (kind != access_kind::INSTRUCTION || !m_drc->m_direct_fetch_disabled)
-				&& (kind == access_kind::WRITE ? m_drc->writable(u16(address)) : m_drc->readable(u16(address))))
+		// A tap may have changed the mapping while the CPU waited for the data clock.
+		if (m_drc && m_ram_mapping.allows(address, kind))
 		{
 			m_access_kind = access_kind::NONE;
 			if (kind != access_kind::WRITE)
-				return m_drc->m_ram[u16(address)];
-			m_drc->m_ram[u16(address)] = m_access_data;
+				return m_drc_ram[u16(address)];
+			m_drc_ram[u16(address)] = m_access_data;
 			return 0;
 		}
 

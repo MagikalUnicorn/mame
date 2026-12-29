@@ -58,43 +58,6 @@ struct superxavix_device::drc_impl
 	{
 		m_uml.initialize(0, 1, 8, 0, 4);
 		m_uml.reset();
-		// The SoC forwards instruction reads to the low bus. A program
-		// tap invalidates that assumption. A low-bus tap requires a new
-		// check of the direct RAM mapping before the next compiled block.
-		m_program = cpu.space(AS_PROGRAM).add_change_notifier([this] (read_or_write mode)
-		{
-			if (mode != read_or_write::WRITE)
-				m_direct_fetch_disabled = true;
-		});
-		m_lowbus = cpu.space(AS_LOW_BUS).add_change_notifier([this] (read_or_write mode)
-		{
-			// An opcode in progress may access RAM again before the next block.
-			if (mode != read_or_write::WRITE)
-				m_readable = 0;
-			if (mode != read_or_write::READ)
-				m_writable = 0;
-			m_ram_mapping_dirty = true;
-		});
-	}
-
-	static constexpr u64 page(u16 address) { return u64(1) << (address >> 8); }
-	bool readable(u16 address) const { return m_readable & page(address); }
-	bool writable(u16 address) const { return m_writable & page(address); }
-
-	void check_ram()
-	{
-		m_ram_mapping_dirty = false;
-		auto &lowbus = m_cpu.space(AS_LOW_BUS);
-		// A handler on any byte excludes its page for that direction.
-		// The sound descriptor write tap still permits direct reads.
-		m_readable = m_writable = ~u64(0);
-		for (u32 i = 0; i < 0x4000; ++i)
-		{
-			if (lowbus.get_write_ptr(i) != m_ram + i)
-				m_writable &= ~page(i);
-			if (lowbus.get_read_ptr(i) != m_ram + i)
-				m_readable &= ~page(i);
-		}
 	}
 
 	// A repeated load/branch pair is pure until the observed byte changes.
@@ -123,12 +86,12 @@ struct superxavix_device::drc_impl
 
 		t.length = counted ? 3 : 4;
 		t.target = pc + t.length + s8(bytes >> ((t.length - 1) * 8));
-		if (t.target < 0x100 || t.target >= 0x4000 || m_compiled >= MAX_BLOCKS)
+		if (t.target < 0x100 || t.target >= ram_mapping::SIZE || m_compiled >= MAX_BLOCKS)
 			return false;
 		// Include both possible prefetches and the zero-page poll, if any.
-		t.read_pages = page(pc) | page(pc + t.length) | page(t.target);
+		t.read_pages = ram_mapping::page(pc) | ram_mapping::page(pc + t.length) | ram_mapping::page(t.target);
 		if (load)
-			t.read_pages |= page(arg);
+			t.read_pages |= ram_mapping::page(arg);
 		t.last_pc = pc + t.length - 2;
 		// Only a zero-page load needs a read in addition to the code bytes.
 		t.accesses = t.length + u8(load);
@@ -574,7 +537,7 @@ struct superxavix_device::drc_impl
 		struct step { u8 op; form mode; u16 arg; };
 		step steps[10];
 		u32 count = 0;
-		u32 const end = std::min<u32>(pc + MAX_BYTES, 0x3fff);
+		u32 const end = std::min<u32>(pc + MAX_BYTES, ram_mapping::SIZE - 1);
 		u32 next = pc;
 		while (count < std::size(steps) && next < end)
 		{
@@ -589,18 +552,19 @@ struct superxavix_device::drc_impl
 			{
 				bool const write = (op >> 5) == 4;
 				// Stop before a tapped store or one that may overwrite this code.
-				if (arg >= 0x4000 || arg == 0xfe || arg == 0xff)
+				if (arg >= ram_mapping::SIZE || arg == 0xfe || arg == 0xff)
 					break;
-				if (write && (!BIT(m_writable, arg >> 8) || (arg >= pc && arg <= end)))
+				u64 const page = ram_mapping::page(arg);
+				if (write && (!m_cpu.m_ram_mapping.writable(page) || (arg >= pc && arg <= end)))
 					break;
 				t.absolute |= mode == form::ABSOLUTE;
 				if (write)
-					t.write_pages |= page(arg);
+					t.write_pages |= page;
 				else
-					t.read_pages |= page(arg);
+					t.read_pages |= page;
 				++t.accesses;
 			}
-			if (mode == form::JUMP && (arg < 0x100 || arg >= 0x4000))
+			if (mode == form::JUMP && (arg < 0x100 || arg >= ram_mapping::SIZE))
 				break;
 			steps[count++] = { op, mode, arg };
 			t.last_pc = next;
@@ -616,7 +580,7 @@ struct superxavix_device::drc_impl
 			std::copy_n(m_ram + pc + 4, t.length - 4, t.tail);
 		t.target = steps[count - 1].mode == form::JUMP ? steps[count - 1].arg : next;
 		// A block spans at most two code pages. A jump can prefetch a third.
-		t.read_pages |= page(pc) | page(next - 1) | page(t.target);
+		t.read_pages |= ram_mapping::page(pc) | ram_mapping::page(next - 1) | ram_mapping::page(t.target);
 		t.cycles = RAM_ACCESS_CLOCKS * t.accesses;
 		auto *const entry = m_uml.handle_alloc(util::string_format("sx_ram_%04x_%u", pc, m_compiled).c_str());
 		auto &block = m_uml.begin_block(32 * count + 2);
@@ -632,38 +596,34 @@ struct superxavix_device::drc_impl
 
 	superxavix_device &m_cpu;
 	drcuml_state m_uml;
-	util::notifier_subscription m_program, m_lowbus;
-	trace m_traces[0x4000]{};
+	trace m_traces[ram_mapping::SIZE]{};
 	u8 *const m_ram;
-	u64 m_readable = 0;
-	u64 m_writable = 0;
-	bool m_ram_mapping_dirty = true;
-	bool m_direct_fetch_disabled = false;
 	u32 m_limit = 0;
 	u32 m_compiled = 0;
 };
 
 void superxavix_device::start_drc()
 {
-	if (allow_drc() && !debugger_enabled() && m_drc_ram && m_drc_ram.bytes() == 0x4000 && !m_internal_block_grant_cb.isnull())
+	if (allow_drc() && !debugger_enabled() && m_drc_ram && m_drc_ram.bytes() == ram_mapping::SIZE && !m_internal_block_grant_cb.isnull())
+	{
 		m_drc = std::make_unique<drc_impl>(*this);
+		m_ram_mapping.start(*this);
+	}
 }
 
 bool superxavix_device::execute_block()
 {
-	if (m_NPC < 0x100 || m_NPC >= 0x3ffc || m_codebank >= 0x80 || m_icount <= 4
+	if (m_NPC < 0x100 || m_NPC >= ram_mapping::SIZE - 4 || m_codebank >= 0x80 || m_icount <= 4
 			|| m_inst_state != m_IR || m_PC != m_NPC + 1 || m_inst_substate || m_sync
 			|| m_irq_mask_delay || m_irq_state || m_apu_irq_state || m_irq_sampled || m_irq_taken || m_inhibit_interrupts
 			|| m_nmi_sampled || (m_nmi_state != m_polled_nmi)
 			|| !m_rdy_state || !m_sync_w.isunset()
 			|| m_bus_kind != access_kind::NONE || m_access_kind != access_kind::NONE || m_data_lanes || m_data_valid)
 		return false;
-	auto &drc = *m_drc;
-	if (drc.m_direct_fetch_disabled)
+	if (!m_ram_mapping.prepare_block(*this))
 		return false;
-	if (drc.m_ram_mapping_dirty)
-		drc.check_ram();
 
+	auto &drc = *m_drc;
 	u64 const now = m_clock_end - m_icount;
 	// Leave a clock in the slice to finish the next opcode fetch.
 	u64 const deadline = std::min(m_next_event, m_clock_end - 1);
@@ -689,12 +649,14 @@ bool superxavix_device::execute_block()
 		bool const set = bool(m_P & drc_impl::BRANCH_FLAGS[m_IR >> 6]);
 		bool const taken = set == BIT(m_IR, 5);
 		u32 const clocks = drc_impl::TAKEN_BRANCH_CLOCKS - (taken ? 0 : 1);
-		if (deadline < now + clocks || !drc.readable(m_NPC) || !drc.readable(m_NPC + 1) || drc.m_ram[m_NPC] != m_IR)
+		u64 const pages = ram_mapping::page(m_NPC) | ram_mapping::page(m_NPC + 1);
+		if (deadline < now + clocks || !m_ram_mapping.readable(pages) || drc.m_ram[m_NPC] != m_IR)
 			return false;
 
 		u8 const displacement = drc.m_ram[m_NPC + 1];
 		u16 const next = m_NPC + 2 + (taken ? s8(displacement) : 0);
-		if (next < 0x100 || next >= 0x4000 || !drc.readable(next) || !m_internal_block_grant_cb(drc_impl::BRANCH_ACCESSES, clocks))
+		if (next < 0x100 || next >= ram_mapping::SIZE || !m_ram_mapping.readable(ram_mapping::page(next))
+				|| !m_internal_block_grant_cb(drc_impl::BRANCH_ACCESSES, clocks))
 			return false;
 
 		m_TMP = displacement;
@@ -726,12 +688,13 @@ bool superxavix_device::execute_block()
 		catch (drcuml_block::abort_compilation const &)
 		{
 			m_drc.reset();
+			m_ram_mapping = {};
 			return false;
 		}
 	}
 
 	// Recheck cached blocks before reading a poll source or reserving cycles.
-	if (t.read_pages & ~drc.m_readable)
+	if (!m_ram_mapping.readable(t.read_pages))
 		return false;
 
 	u32 clocks = t.cycles;
@@ -768,11 +731,11 @@ bool superxavix_device::execute_block()
 		// taken, repeat the pair only up to the next possible bus event.
 		auto const *last = &t;
 		u32 final = result;
-		if (taken && t.source && next != m_NPC && next < 0x3ffc)
+		if (taken && t.source && next != m_NPC && next < ram_mapping::SIZE - 4)
 		{
 			auto &other = drc.m_traces[next];
 			if (other.entry && other.source && other.target == m_NPC
-					&& !(other.read_pages & ~drc.m_readable)
+					&& m_ram_mapping.readable(other.read_pages)
 					&& deadline >= now + clocks + other.cycles && get_u32le(drc.m_ram + next) == other.bytes)
 			{
 				u32 const second = drc.run_branch(other);
@@ -806,7 +769,7 @@ bool superxavix_device::execute_block()
 	{
 		// The straight-line block writes registers directly, so reserve
 		// its complete interval before entering the generated code.
-		if ((t.write_pages & ~drc.m_writable) || (t.absolute && m_databank >= 0x80))
+		if (!m_ram_mapping.writable(t.write_pages) || (t.absolute && m_databank >= 0x80))
 			return false;
 		if (!m_internal_block_grant_cb(t.accesses, clocks))
 			return false;

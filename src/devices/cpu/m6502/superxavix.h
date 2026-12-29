@@ -115,6 +115,26 @@ private:
 
 	enum access_kind : u8 { NONE, INSTRUCTION, DATA, WRITE };
 
+	class ram_mapping
+	{
+	public:
+		static constexpr u32 SIZE = 0x4000;
+		static constexpr u64 page(u16 address) { return u64(1) << (address >> 8); }
+
+		void start(superxavix_device &cpu) ATTR_COLD;
+		bool prepare_block(superxavix_device &cpu);
+		bool allows(u32 address, access_kind kind) const;
+		bool readable(u64 pages) const { return !(pages & ~m_readable); }
+		bool writable(u64 pages) const { return !(pages & ~m_writable); }
+
+	private:
+		util::notifier_subscription m_program, m_lowbus;
+		u64 m_readable = 0;
+		u64 m_writable = 0;
+		bool m_dirty = true;
+		bool m_fetch_disabled = false;
+	};
+
 	u8 interrupt_lines() const { return (m_nmi_state ? 2 : 0) | (m_irq_state ? 1 : 0); }
 	void set_status_with_irq_delay(u8 status);
 	u8 read_vector(bool nmi, bool low);
@@ -142,6 +162,7 @@ private:
 	struct drc_impl;
 	std::unique_ptr<drc_impl> m_drc;
 	optional_shared_ptr<u8> m_drc_ram;
+	ram_mapping m_ram_mapping;
 
 	device_delegate<bool (u64 &, u64 &)> m_slice_start_cb;
 	device_delegate<u64 (u64)> m_internal_update_cb;
