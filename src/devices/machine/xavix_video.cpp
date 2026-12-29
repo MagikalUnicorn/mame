@@ -18,6 +18,8 @@
 #include "emu.h"
 #include "xavix_video.h"
 
+#include "xavix_ram.h"
+
 #include "cpu/m6502/xavix.h"
 
 #include "util/multibyte.h"
@@ -226,8 +228,37 @@ const gfx_layout xavix_video_device::TILE_16X16_2BPP_LAYOUT =
 	16*16*2
 };
 
+void xavix_video_device::init_graphics_ram()
+{
+	// The sprite and palette banks alternate in 64-byte blocks with
+	// opposite biases. X bit 8 shares storage with attribute bit 0.
+	xavix_ram_initializer const ram(machine());
+	for (u32 offset = 0; offset < SPRITE_RAM_SIZE; ++offset)
+	{
+		if (offset >= SPRITE_X_HIGH && offset < SPRITE_ADDRESS_LOW)
+			m_spriteram[offset] = BIT(m_spriteram[offset - SPRITE_X_HIGH], 0);
+		else
+			m_spriteram[offset] = ram.byte(BIT(offset, 6) ? 55 : 68);
+	}
+
+	for (int pen = 0; pen < PALETTE_BANK_ENTRIES; ++pen)
+	{
+		u8 const sh = ram.byte(BIT(pen, 6) ? 65 : 38);
+		u8 const l = ram.byte(BIT(pen, 6) ? 67 : 33) & 0x1f;
+		set_palette_data(pen, sh | (u16(l) << 8));
+	}
+}
+
 void xavix_video_device::device_start()
 {
+	if (type() == XAVIX_VIDEO)
+	{
+		if (!palette().device().started())
+			throw device_missing_dependencies();
+
+		init_graphics_ram();
+	}
+
 	decode_graphics();
 	m_video_read_cb.resolve();
 	m_tilemap_enable_cb.resolve_safe();

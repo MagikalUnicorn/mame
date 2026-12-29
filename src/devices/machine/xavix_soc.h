@@ -99,6 +99,7 @@ protected:
 	u8 ram_access_ctrl_r();
 	void configure_common(machine_config &config, xavix_generation generation) ATTR_COLD;
 	virtual void configure_io(machine_config &config) ATTR_COLD;
+	virtual void init_mainram() ATTR_COLD;
 
 	required_device<xavix_device> m_maincpu;
 	required_device<xavix_intc_device> m_intc;
@@ -193,6 +194,8 @@ protected:
 	virtual void device_add_mconfig(machine_config &config) override ATTR_COLD;
 	virtual void device_start() override ATTR_COLD;
 	virtual void device_reset() override ATTR_COLD;
+
+	virtual void init_mainram() override ATTR_COLD;
 
 private:
 	u8 sample_external_data(u8 clocks, u8 data);

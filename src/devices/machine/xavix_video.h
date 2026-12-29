@@ -392,6 +392,7 @@ private:
 	};
 	using tilemap_pair = std::array<tilemap_geometry, 2>;
 
+	void init_graphics_ram() ATTR_COLD;
 	template <palette_plane Plane> void graphics_palram_w(offs_t offset, u8 data);
 	void drive_bus(u8 data);
 	u8 video_bus_r();
