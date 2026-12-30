@@ -68,6 +68,7 @@ xavix_video_device::xavix_video_device(const machine_config &mconfig, device_typ
 	, m_irq_cb(*this)
 	, m_nmi_cb(*this)
 	, m_vblank_cb(*this)
+	, m_access_phase_cb(*this, 0)
 	, m_sprite_dma_source_cb(*this, 0xff)
 	, m_sprite_dma_request_cb(*this)
 	, m_spriteram(*this, "spriteram")

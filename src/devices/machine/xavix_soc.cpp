@@ -258,6 +258,7 @@ void xavix_soc_device::device_add_mconfig(machine_config &config)
 	m_bus->external_access_clocks_callback().set(FUNC(xavix_soc_device::external_access_clocks));
 
 	// Bus waits can leave the next CPU access partway through a cycle.
+	m_video->access_phase_callback().set(m_maincpu, FUNC(xavix_device::bus_phase));
 	m_timer->access_phase_callback().set(m_maincpu, FUNC(xavix_device::bus_phase));
 	m_adc->access_phase_callback().set(m_maincpu, FUNC(xavix_device::bus_phase));
 	m_adc->wait_callback().set(m_bus, FUNC(xavix_bus_device::cpu_wait_r));

@@ -85,6 +85,7 @@ public:
 	auto irq_callback() { return m_irq_cb.bind(); }
 	auto nmi_callback() { return m_nmi_cb.bind(); }
 	auto vblank_callback() { return m_vblank_cb.bind(); }
+	auto access_phase_callback() { return m_access_phase_cb.bind(); }
 	auto sprite_dma_source_callback() { return m_sprite_dma_source_cb.bind(); }
 	template <typename... T> void set_sprite_dma_request_callback(T &&... args) { m_sprite_dma_request_cb.set(std::forward<T>(args)...); }
 
@@ -363,6 +364,7 @@ protected:
 	devcb_write_line m_irq_cb;
 	devcb_write_line m_nmi_cb;
 	devcb_write_line m_vblank_cb;
+	devcb_read8 m_access_phase_cb;
 	devcb_read8 m_sprite_dma_source_cb;
 	device_delegate<void ()> m_sprite_dma_request_cb;
 	required_shared_ptr<u8> m_spriteram;

@@ -290,11 +290,21 @@ void xavix_video_device::advance_counters(counter_config const &config, video_co
 
 void xavix_video_device::sync_video_counters(read_or_write access, bool notify_irq)
 {
-	// A SuperXaviX CPU write takes effect after this clock's counter
-	// reloads and comparisons have sampled the old register values.
+	// On original XaviX, bus waits can leave the CPU between whole
+	// cycles. Reads sample the arena flags on the last clock of the cycle.
+	// SuperXaviX compares the old register values on the clock of a write.
 	u64 ticks = xavix_clock(*this).now();
-	if (type() == SUPERXAVIX_VIDEO && access == read_or_write::WRITE && machine().scheduler().currently_executing())
-		++ticks;
+	if (machine().scheduler().currently_executing())
+	{
+		if (type() == XAVIX_VIDEO)
+		{
+			ticks += m_access_phase_cb();
+			if (access == read_or_write::READ)
+				ticks += xavix_clock::ORIGINAL_CPU_DIVIDER - 1;
+		}
+		else if (type() == SUPERXAVIX_VIDEO && access == read_or_write::WRITE)
+			++ticks;
+	}
 	if (ticks <= m_video_counter_ticks)
 		return;
 	bool const edge = advance_arena(counter_parameters(), m_video_counters, m_arena, ticks - m_video_counter_ticks);
@@ -395,7 +405,10 @@ xavix_video_device::picture_event_delays xavix_video_device::predict_picture_del
 		{
 			if (advance_arena(config, counters, arena, interval))
 			{
-				result.arena = clocks_to_attotime(now + elapsed + interval) - machine().time();
+				// Deliver the interrupt on the first CPU cycle at or after the comparison.
+				u64 const edge = now + elapsed + interval;
+				attotime const deadline = type() == XAVIX_VIDEO ? xavix_clock(*this).cpu_cycle_delay(edge) : clocks_to_attotime(edge);
+				result.arena = deadline - machine().time();
 				events &= ~PREDICT_ARENA;
 				if (!events)
 					return result;
@@ -687,6 +700,12 @@ void xavix_video_device::schedule_raster_irq(raster_irq_reason)
 		delay = screen().time_until_pos(row) + clocks_to_attotime((m_raster_irq_x[0] - xoffset) * PICTURE_PIXEL_CLOCKS);
 		if (delay > screen().frame_period())
 			delay -= screen().frame_period();
+		if (type() == XAVIX_VIDEO)
+		{
+			xavix_clock const master(*this);
+			u64 const edge = master.rounded_master_clocks(machine().time() + delay);
+			delay = master.cpu_cycle_delay(edge) - machine().time();
+		}
 	}
 	m_raster_irq_timer->adjust(delay, m_raster_irq_y[0]);
 }
