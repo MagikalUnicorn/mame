@@ -86,6 +86,7 @@ public:
 	u8 read_low_bus_bypass(u32 address);
 	fetch_demand begin_scanline(u32 line_clocks);
 	fetch_demand scanline_fetches(int ahead = 0) const;
+	offs_t tilemap_fetch_address(int slot) const;
 	int fetch_origin() const { return -counter_offset().first * PICTURE_PIXEL_CLOCKS; }
 	int sprite_dma_active() const { return (m_sprite_dma_ctrl & SPRITE_DMA_RUN) != 0; }
 	bool sprite_dma_cpu_started() const { return m_sprite_dma_cpu_started; }

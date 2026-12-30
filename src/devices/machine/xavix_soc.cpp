@@ -80,6 +80,7 @@ xavix_two_area_soc_device_base<Bus>::xavix_two_area_soc_device_base(const machin
 
 xavix_soc_device::xavix_soc_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock)
 	: xavix_two_area_soc_device_base(mconfig, XAVIX_SOC, tag, owner, clock, 0x07)
+	, m_system_readback(system_readback::REGISTERS)
 	, m_reading_sound(false)
 {
 }
@@ -115,7 +116,7 @@ void xavix_soc_device_base::program_map(address_map &map)
 	map(0x000000, 0x003fff).w(FUNC(xavix_soc_device_base::program_ram_w));
 }
 
-void xavix_soc_device_base::xavix_extbus_map(address_map &map)
+void xavix_soc_device_base::extbus_map(address_map &map)
 {
 	if (!m_external_map.isnull())
 		map(0x000000, 0xffffff).m(m_external_map_device, m_external_map);
@@ -174,13 +175,35 @@ void xavix_soc_device_base::common_lowbus_map(address_map &map, required_device<
 }
 
 template <typename Bus>
-void xavix_two_area_soc_device_base<Bus>::xavix_lowbus_map(address_map &map)
+void xavix_two_area_soc_device_base<Bus>::lowbus_map(address_map &map)
 {
 	common_lowbus_map(map, m_bus);
 	map(0x7900, 0x7902).rw(FUNC(xavix_two_area_soc_device_base::external_control_r), FUNC(xavix_two_area_soc_device_base::external_control_w));
 }
 
-void superxavix_soc_device::superxavix_lowbus_map(address_map &map)
+void xavix_soc_device::lowbus_map(address_map &map)
+{
+	// Unselected peripheral reads follow the internal RAM bus, except
+	// in the second analogue input and light pen block ($7b10-$7b1f).
+	map(0x7a00, 0x7b0f).r(FUNC(xavix_soc_device::idle_bus_r));
+	map(0x7b20, 0x7eff).r(FUNC(xavix_soc_device::idle_bus_r));
+
+	xavix_two_area_soc_device_base::lowbus_map(map);
+
+	// ADC rate, sleep, tablet and timer mode reads also see the RAM bus.
+	map(0x7b82, 0x7b84).r(FUNC(xavix_soc_device::idle_bus_r));
+	map(0x7c04, 0x7c04).r(FUNC(xavix_soc_device::idle_bus_r));
+
+	if (m_system_readback == system_readback::OPEN_BUS)
+	{
+		// Direct reads retain the high operand byte. Indexed reads crossing
+		// a page retain the dummy read instead. Writes still reach the chip.
+		map(0x7ff8, 0x7ff8).r(FUNC(xavix_soc_device::cpu_open_bus_r));
+		map(0x7ffd, 0x7ffd).r(FUNC(xavix_soc_device::cpu_open_bus_r));
+	}
+}
+
+void superxavix_soc_device::lowbus_map(address_map &map)
 {
 	common_lowbus_map(map, m_bus);
 
@@ -213,7 +236,6 @@ void xavix_soc_device::device_add_mconfig(machine_config &config)
 
 	XAVIX(config, m_maincpu, DERIVED_CLOCK(1, xavix_device::CLOCK_DIVIDER));
 	m_maincpu->set_addrmap(AS_PROGRAM, *this, &xavix_soc_device::legacy_program_map);
-	m_maincpu->set_addrmap(xavix_device::AS_LOW_BUS, *this, &xavix_soc_device::xavix_lowbus_map);
 	m_maincpu->set_bus_read_callback(*this, FUNC(xavix_soc_device::cpu_bus_read));
 	m_maincpu->set_bus_write_callback(*this, FUNC(xavix_soc_device::cpu_bus_write));
 	m_maincpu->write_wait_callback().set(m_bus, FUNC(xavix_bus_device::cpu_wait_r));
@@ -239,10 +261,10 @@ void xavix_soc_device::device_add_mconfig(machine_config &config)
 	m_adc->wait_callback().set(m_bus, FUNC(xavix_bus_device::cpu_wait_r));
 
 	m_math->access_clock_callback().set([this] () { return xavix_clock(*this).now() + m_maincpu->bus_phase(); });
-	m_math->open_bus_callback().set([this] () { return m_cpu_data; });
+	m_math->open_bus_callback().set(*this, FUNC(xavix_soc_device::cpu_open_bus_r));
 
 	m_intc->set_source_update_callback(m_adc, FUNC(xavix_adc_device::synchronize_result));
-	m_intc->open_bus_callback().set([this] () { return m_cpu_data; });
+	m_intc->open_bus_callback().set(*this, FUNC(xavix_soc_device::cpu_open_bus_r));
 
 	m_sound->sample_read_callback().set(FUNC(xavix_soc_device::sound_data_r));
 
@@ -263,7 +285,6 @@ void xavix2000_soc_device::device_add_mconfig(machine_config &config)
 
 	XAVIX2000(config, m_maincpu, DERIVED_CLOCK(1, xavix2000_device::CLOCK_DIVIDER));
 	m_maincpu->set_addrmap(AS_PROGRAM, *this, &xavix2000_soc_device::legacy_program_map);
-	m_maincpu->set_addrmap(xavix_device::AS_LOW_BUS, *this, &xavix2000_soc_device::xavix_lowbus_map);
 	m_maincpu->set_bus_read_callback(*this, FUNC(xavix2000_soc_device::cpu_bus_read));
 
 	XAVIX2000_VIDEO(config, m_video, DERIVED_CLOCK(1, 1));
@@ -283,7 +304,6 @@ void superxavix_soc_device::device_add_mconfig(machine_config &config)
 
 	superxavix_device &cpu(SUPERXAVIX(config, m_maincpu, DERIVED_CLOCK(1, 1)));
 	cpu.set_addrmap(AS_PROGRAM, *this, &superxavix_soc_device::program_map);
-	cpu.set_addrmap(xavix_device::AS_LOW_BUS, *this, &superxavix_soc_device::superxavix_lowbus_map);
 	cpu.set_drc_ram(m_mainram);
 
 	cpu.set_memory_control_callback(*this, FUNC(superxavix_soc_device::memory_control_r));
@@ -334,7 +354,8 @@ void superxavix_soc_device::device_add_mconfig(machine_config &config)
 
 void xavix_soc_device_base::configure_common(machine_config &config, xavix_generation generation)
 {
-	m_maincpu->set_addrmap(xavix_device::AS_EXTERNAL_BUS, *this, &xavix_soc_device_base::xavix_extbus_map);
+	m_maincpu->set_addrmap(xavix_device::AS_LOW_BUS, *this, &xavix_soc_device_base::lowbus_map);
+	m_maincpu->set_addrmap(xavix_device::AS_EXTERNAL_BUS, *this, &xavix_soc_device_base::extbus_map);
 
 	XAVIX_INTC(config, m_intc, DERIVED_CLOCK(1, 1), generation);
 	m_intc->irq_callback().set_inputline(m_maincpu, xavix_device::IRQ_LINE);
@@ -383,6 +404,17 @@ void superxavix_soc_device::configure_io(machine_config &config)
 void xavix_soc_device_base::set_data_address_mask(u32 mask)
 {
 	m_maincpu.lookup()->set_data_address_mask(mask);
+}
+
+void xavix_soc_device_base::set_system_readback(system_readback mode)
+{
+	if (mode != system_readback::REGISTERS)
+		throw emu_fatalerror("%s: Open-bus system register reads are not supported", tag());
+}
+
+void xavix_soc_device::set_system_readback(system_readback mode)
+{
+	m_system_readback = mode;
 }
 
 void xavix_soc_device_base::device_start()
@@ -683,6 +715,16 @@ u8 xavix_soc_device::external_bus_data()
 	return m_bus->undriven_r(m_external_data, clocks);
 }
 
+u8 xavix_soc_device::idle_bus_r()
+{
+	return m_mainram[m_bus->idle_ram_address()];
+}
+
+u8 xavix_soc_device::cpu_open_bus_r()
+{
+	return m_cpu_data;
+}
+
 u8 xavix_soc_device::sample_external_data(u8 clocks, u8 data)
 {
 	// At setting 2 (four master clocks), original XaviX samples the previous
@@ -877,11 +919,9 @@ void xavix_soc_device_base::power_ctrl_w(u8 data)
 u8 xavix_soc_device_base::version_r()
 {
 	// Software uses this to select generation-dependent peripheral paths.
-	// Currently returns 0x10 for XaviX/XaviX2000 and 0x20 for SuperXaviX.
+	// Several titles only poll the power input if the version is 0x10.
 	// maxheart also checks 0x21/0x22; anpanmdx accepts the 0x20-0x23 range.
-	// hikara checks 0x7f. On one original XaviX, direct reads of $7ffd
-	// and $7ff8 returned 0x7f, but a page crossing could expose the
-	// preceding bus byte. The physical chip revisions remain unconfirmed.
+	// hikara checks 0x7f. The physical chip revisions remain unconfirmed.
 	return 0x10;
 }
 

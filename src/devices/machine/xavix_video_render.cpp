@@ -987,6 +987,16 @@ auto xavix_video_device::scanline_graphics(int line, Visitor &&visit, sprite_can
 	return maps;
 }
 
+offs_t xavix_video_device::tilemap_fetch_address(int slot) const
+{
+	// Only used when one layer fetches a single tile number per column.
+	int const layer = (m_tilemap_regs[0][TILEMAP_CTRL] & TILEMAP_ENABLE) ? 0 : 1;
+	auto const map = tilemap_layout(layer);
+	auto const fetch = fetch_slot(slot);
+	int const y = screen().vpos() + picture_offset().second + fetch.next_row;
+	return map.address(m_tilemap_regs[layer][TILEMAP_PLANE_LOW], map.row(y), map.column(fetch.column * FETCH_WIDTH));
+}
+
 auto xavix_video_device::begin_scanline(u32 line_clocks) -> fetch_demand
 {
 	int const line = screen().vpos();

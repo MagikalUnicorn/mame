@@ -2506,6 +2506,11 @@ u8 xavix_ekara_state::ekara_bus_r(offs_t offset)
 void xavix_ekara_state::xavix_ekara_base(machine_config &config)
 {
 	xavix_cart(config);
+
+	// On ekaraj, version and power reads retain the preceding CPU bus byte.
+	// The direct version read matches on ekarag. Assume the same behaviour
+	// on the other e-kara models, which also use IO1.6 for Power.
+	m_soc->set_system_readback(xavix_soc_device_base::system_readback::OPEN_BUS);
 	m_soc->set_data_address_mask(0xffffff);
 	m_soc->set_external_map(*this, &xavix_ekara_state::ekara_extbus_map);
 	m_soc->set_external_code_read_callback(*this, FUNC(xavix_ekara_state::ekara_bus_r));

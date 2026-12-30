@@ -566,8 +566,6 @@ void xavix_adc_device::latch_control(u8 data)
 
 u8 xavix_adc_device::rate_select_r()
 {
-	// Returning the rate latch is provisional. Original XaviX can return
-	// the same byte as $7b83 and $7b84 at all eight rates.
 	return m_rate_select;
 }
 

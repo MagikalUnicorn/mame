@@ -768,6 +768,40 @@ int xavix_bus_device::tilemap_slot(u64 clock, u32 width) const
 	return -1;
 }
 
+u16 xavix_bus_device::idle_ram_address()
+{
+	// A read on a grant waits one clock and sees the same byte as a read
+	// on the next clock. If both fetches coincide, the CPU sees the tile map byte.
+	u64 const now = cpu_access_clock();
+	if (m_map_slots)
+	{
+		int const slot = tilemap_slot(now, 2);
+		if (slot >= 0)
+		{
+			offs_t const address = m_video->tilemap_fetch_address(slot);
+			if (address < 0x4000)
+				return address;
+		}
+	}
+
+	// Each work RAM byte drives the bus for two clocks.
+	for (u8 i = m_sprite_head; i != m_sprite_tail; ++i)
+	{
+		sprite_read const &read = m_sprite_reads[i];
+		if (now < read.start)
+			break;
+		if (now - read.start < read.length)
+			return read.address + ((now - read.start) >> 1);
+	}
+
+	// Idle reads normally see RAM[0]. The scan visits the first 32 bytes
+	// of each 1 KiB bank.
+	if ((now < RAM_SCAN_START) || ((now - RAM_SCAN_START) % RAM_SCAN_CLOCKS > 1))
+		return 0;
+
+	return ram_scan_address(now);
+}
+
 u16 xavix_bus_device::ram_scan_address(u64 clock)
 {
 	u64 const slot = (clock - RAM_SCAN_START) / RAM_SCAN_CLOCKS;

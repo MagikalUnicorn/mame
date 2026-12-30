@@ -32,6 +32,8 @@ class xavix_timer_device;
 class xavix_soc_device_base : public device_t, public device_mixer_interface
 {
 public:
+	enum class system_readback : u8 { REGISTERS, OPEN_BUS };
+
 	template <typename T, typename U> void set_external_map(T &object, void (U::*map)(address_map &))
 	{
 		m_external_map_device = &object;
@@ -42,6 +44,7 @@ public:
 	template <typename T> void set_gfx_region(T &&tag) { m_video.lookup()->set_gfx_region(std::forward<T>(tag)); }
 	void set_video_standard(xavix_video_device::video_standard standard) { m_video.lookup()->set_video_standard(standard); }
 	void set_data_address_mask(u32 mask) ATTR_COLD;
+	virtual void set_system_readback(system_readback mode) ATTR_COLD;
 	virtual u8 external_select_bit() const = 0;
 	virtual u8 external_bus_data();
 	template <typename... T> void set_external_code_read_callback(T &&... args) { m_external_code_read_cb.set(std::forward<T>(args)...); }
@@ -87,6 +90,7 @@ protected:
 
 	void legacy_program_map(address_map &map) ATTR_COLD;
 	void program_map(address_map &map) ATTR_COLD;
+	virtual void lowbus_map(address_map &map) ATTR_COLD = 0;
 	template <typename Bus> void common_lowbus_map(address_map &map, required_device<Bus> &bus) ATTR_COLD;
 	void external_control_changed(offs_t offset, u8 data) { m_external_bus_ctrl_cb(offset, data); }
 	u8 read_external_data(offs_t address) { return m_external_data_read_cb(address); }
@@ -109,7 +113,7 @@ protected:
 private:
 	static constexpr u32 BACKUP_RAM_SIZE = 0x1000;
 
-	void xavix_extbus_map(address_map &map) ATTR_COLD;
+	void extbus_map(address_map &map) ATTR_COLD;
 	u8 code_r(offs_t address);
 	u8 legacy_code_r(offs_t address);
 	void program_ram_w(offs_t offset, u8 data);
@@ -167,7 +171,8 @@ protected:
 	virtual void device_start() override ATTR_COLD;
 	virtual void device_reset() override ATTR_COLD;
 
-	void xavix_lowbus_map(address_map &map) ATTR_COLD;
+	virtual void lowbus_map(address_map &map) override ATTR_COLD;
+
 	u8 external_access_clocks(offs_t address);
 	u8 area_access_clocks(u8 area) const;
 
@@ -186,6 +191,7 @@ class xavix_soc_device : public xavix_two_area_soc_device_base<xavix_bus_device>
 public:
 	xavix_soc_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock);
 
+	virtual void set_system_readback(system_readback mode) override ATTR_COLD;
 	virtual u8 external_bus_data() override;
 
 protected:
@@ -194,13 +200,18 @@ protected:
 	virtual void device_start() override ATTR_COLD;
 	virtual void device_reset() override ATTR_COLD;
 
+	virtual void lowbus_map(address_map &map) override ATTR_COLD;
+
 private:
+	u8 idle_bus_r();
+	u8 cpu_open_bus_r();
 	u8 sample_external_data(u8 clocks, u8 data);
 	u8 dma_source_r(offs_t address);
 	u8 sound_data_r(offs_t address);
 	u8 cpu_bus_read(u32 address, u8 &data);
 	u8 cpu_bus_write(u32 address, u8 data, bool wait);
 
+	system_readback m_system_readback;
 	bool m_reading_sound;
 	u8 m_external_data;
 	u8 m_cpu_data;
@@ -248,6 +259,7 @@ protected:
 	virtual void device_start() override ATTR_COLD;
 	virtual void device_reset() override ATTR_COLD;
 
+	virtual void lowbus_map(address_map &map) override ATTR_COLD;
 	virtual void configure_io(machine_config &config) override ATTR_COLD;
 
 private:
@@ -268,7 +280,6 @@ private:
 	void schedule_wakeup(u64 when);
 	TIMER_CALLBACK_MEMBER(peripheral_wakeup);
 
-	void superxavix_lowbus_map(address_map &map) ATTR_COLD;
 	u8 version_r();
 	u8 memory_control_r(offs_t offset);
 	u8 instruction_burst_ctrl_r();
