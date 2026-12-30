@@ -145,7 +145,7 @@ void xavix_bus_device::device_start()
 	save_item(STRUCT_MEMBER(m_sound_queue, clock));
 	save_item(STRUCT_MEMBER(m_sound_queue, length));
 	save_item(STRUCT_MEMBER(m_sound_queue, data));
-	save_item(NAME(m_sound_position));
+	save_item(NAME(m_sound_tail));
 	save_item(NAME(m_sound_head));
 	save_item(STRUCT_MEMBER(m_graphics_fetches, first));
 	save_item(STRUCT_MEMBER(m_graphics_fetches, last));
@@ -162,12 +162,12 @@ void xavix_bus_device::device_start()
 	save_item(NAME(m_sample_byte));
 	save_item(NAME(m_cpu_origin));
 	save_item(NAME(m_ram_scan_phase));
-	save_item(NAME(m_map_slots));
-	save_item(STRUCT_MEMBER(m_sprite_reads, start));
-	save_item(STRUCT_MEMBER(m_sprite_reads, address));
-	save_item(STRUCT_MEMBER(m_sprite_reads, length));
-	save_item(NAME(m_sprite_head));
-	save_item(NAME(m_sprite_tail));
+	save_item(NAME(m_tilemap_slots));
+	save_item(STRUCT_MEMBER(m_ram_queue, start));
+	save_item(STRUCT_MEMBER(m_ram_queue, address));
+	save_item(STRUCT_MEMBER(m_ram_queue, length));
+	save_item(NAME(m_ram_head));
+	save_item(NAME(m_ram_tail));
 	save_item(NAME(m_tilemap_wait));
 	save_item(NAME(m_isolated_wait));
 	save_item(NAME(m_sustained_wait));
@@ -192,7 +192,7 @@ void xavix_bus_device::device_reset()
 	m_sound_reads = 0;
 	m_line_sound_reads = 0;
 	m_sound_queue.fill({});
-	m_sound_position = 0;
+	m_sound_tail = 0;
 	m_sound_head = 0;
 	m_graphics_fetches = {};
 	m_grid_start = 0;
@@ -205,10 +205,10 @@ void xavix_bus_device::device_reset()
 	m_sample_sound = false;
 	m_sample_byte = 0;
 	set_cpu_origin(xavix_clock(*this).now(), 0);
-	m_map_slots = 0;
-	m_sprite_reads.fill({});
-	m_sprite_head = 0;
-	m_sprite_tail = 0;
+	m_tilemap_slots = 0;
+	m_ram_queue.fill({});
+	m_ram_head = 0;
+	m_ram_tail = 0;
 	m_tilemap_wait = 0;
 	m_isolated_wait.fill(0);
 	m_sustained_wait.fill(0);
@@ -240,9 +240,9 @@ void xavix_bus_device::external_arbiter_ctrl_w(u8 data)
 
 void xavix_bus_device::sound_read(offs_t address, u8 data)
 {
-	m_sound_queue[m_sound_position] = { m_sound->sample_bus_clock(), m_external_access_clocks_cb(address), data };
-	++m_sound_position;
-	if (m_sound_head == m_sound_position)
+	m_sound_queue[m_sound_tail] = { m_sound->sample_bus_clock(), m_external_access_clocks_cb(address), data };
+	++m_sound_tail;
+	if (m_sound_head == m_sound_tail)
 		++m_sound_head;
 	++m_sound_reads;
 }
@@ -259,7 +259,7 @@ TIMER_CALLBACK_MEMBER(xavix_bus_device::bus_scanline)
 	// Anchor CPU cycles to the master clock once per line. This also
 	// accounts for rounding in the derived CPU frequency.
 	set_cpu_origin(xavix_clock(*this).rounded_master_clocks(m_cpu->local_time()), m_cpu->total_cycles());
-	while (m_sound_head != m_sound_position && m_sound_queue[m_sound_head].clock < start)
+	while (m_sound_head != m_sound_tail && m_sound_queue[m_sound_head].clock < start)
 		++m_sound_head;
 	m_column = 0;
 	m_graphics_address = 0;
@@ -267,8 +267,8 @@ TIMER_CALLBACK_MEMBER(xavix_bus_device::bus_scanline)
 	m_sample_sound = false;
 
 	// A long queue can spill into blanking. Keep any unfinished RAM reads.
-	while ((m_sprite_head != m_sprite_tail) && (m_sprite_reads[m_sprite_head].start + m_sprite_reads[m_sprite_head].length <= start))
-		++m_sprite_head;
+	while ((m_ram_head != m_ram_tail) && (m_ram_queue[m_ram_head].start + m_ram_queue[m_ram_head].length <= start))
+		++m_ram_head;
 	set_bus_demand(m_video->begin_scanline(m_line_clocks));
 }
 
@@ -285,15 +285,15 @@ int xavix_bus_device::request_sprite_row(offs_t address, u8 bytes, int start_clo
 		u64 const first = m_grid_start - 4 * xavix_video_device::PICTURE_PIXEL_CLOCKS + start_clock;
 		u16 const base = address & 0x3fff;
 		u8 const clocks = 2 * std::min<int>(bytes, 0x4000 - base);
-		m_sprite_reads[m_sprite_tail++] = { first, base, clocks };
-		assert(m_sprite_head != m_sprite_tail);
+		m_ram_queue[m_ram_tail++] = { first, base, clocks };
+		assert(m_ram_head != m_ram_tail);
 
 		// A coincident RAM scan waits until the first free byte slot.
 		u32 const gap = (RAM_SCAN_START + RAM_SCAN_CLOCKS - first % RAM_SCAN_CLOCKS) % RAM_SCAN_CLOCKS;
 		if ((gap < clocks) && !BIT(gap, 0))
 		{
-			m_sprite_reads[m_sprite_tail++] = { first + clocks, ram_scan_address(first + gap), 2 };
-			assert(m_sprite_head != m_sprite_tail);
+			m_ram_queue[m_ram_tail++] = { first + clocks, ram_scan_address(first + gap), 2 };
+			assert(m_ram_head != m_ram_tail);
 		}
 	}
 	return 3 + bytes * 2;
@@ -321,7 +321,7 @@ void xavix_bus_device::set_bus_demand(xavix_video_device::fetch_demand const &fe
 	constexpr int columns = xavix_video_device::FETCH_COLUMNS;
 	u32 const narrow = fetches.map_reads_8;
 	u32 const wide = fetches.map_reads_16;
-	m_map_slots = fetches.map_slots;
+	m_tilemap_slots = fetches.tilemap_slots;
 	m_tilemap_wait = narrow
 		? (cost(TILE8_WAIT_CLOCKS, narrow, columns) + cost(TILE8_WAIT_CLOCKS, narrow + wide * 2, columns) + 1) / 2
 		: cost(TILE16_WAIT_CLOCKS, wide, columns / 2);
@@ -442,7 +442,7 @@ u32 xavix_bus_device::service_external_requests(u64 now, std::optional<u8> dma_a
 
 		// Service older requests first. Once the bus is busy, sound can
 		// contend with a queued graphics read. DMA joins at its issue time.
-		u64 const sound = m_line_sound_reads && (m_sound_head != m_sound_position) ? m_sound_queue[m_sound_head].clock : ~u64(0);
+		u64 const sound = m_line_sound_reads && (m_sound_head != m_sound_tail) ? m_sound_queue[m_sound_head].clock : ~u64(0);
 		u64 const next = std::min(graphics, sound);
 		if (!dma_access && std::max(next, m_bus_free) >= now)
 			return 0;
@@ -751,7 +751,7 @@ int xavix_bus_device::tilemap_slot(u64 clock, u32 width) const
 	// With one eight-pixel tile plane, the map read precedes the external
 	// pixel fetch by about one pixel. Column zero is also read three clocks
 	// after column 31, before the prefetch for the following row.
-	u64 const elapsed = clock - m_grid_start - MAP_FIRST_CLOCK;
+	u64 const elapsed = clock - m_grid_start - TILEMAP_FIRST_CLOCK;
 	if (elapsed >= xavix_video_device::FETCH_COLUMNS * COLUMN_CLOCKS)
 		return -1;
 
@@ -761,7 +761,7 @@ int xavix_bus_device::tilemap_slot(u64 clock, u32 width) const
 	if (phase < width)
 	{
 		int const index = slot < midpoint ? slot : slot + 1;
-		return (index < m_map_slots) ? index : -1;
+		return (index < m_tilemap_slots) ? index : -1;
 	}
 	if ((slot == midpoint - 1) && (phase - xavix_device::CLOCK_DIVIDER < width))
 		return midpoint;
@@ -773,7 +773,7 @@ u16 xavix_bus_device::idle_ram_address()
 	// A read on a grant waits one clock and sees the same byte as a read
 	// on the next clock. If both fetches coincide, the CPU sees the tile map byte.
 	u64 const now = cpu_access_clock();
-	if (m_map_slots)
+	if (m_tilemap_slots)
 	{
 		int const slot = tilemap_slot(now, 2);
 		if (slot >= 0)
@@ -785,9 +785,9 @@ u16 xavix_bus_device::idle_ram_address()
 	}
 
 	// Each work RAM byte drives the bus for two clocks.
-	for (u8 i = m_sprite_head; i != m_sprite_tail; ++i)
+	for (u8 i = m_ram_head; i != m_ram_tail; ++i)
 	{
-		sprite_read const &read = m_sprite_reads[i];
+		ram_read const &read = m_ram_queue[i];
 		if (now < read.start)
 			break;
 		if (now - read.start < read.length)
@@ -808,7 +808,7 @@ u16 xavix_bus_device::ram_scan_address(u64 clock)
 	return (BIT(slot, 5, 4) << 10) | BIT(slot, 0, 5);
 }
 
-void xavix_bus_device::sprite_access()
+void xavix_bus_device::sprite_dma_access()
 {
 	m_internal.advance(m_internal_slot);
 }
@@ -891,7 +891,7 @@ u8 xavix_bus_device::cpu_internal_access(bool forced_wait)
 
 	// Overlapping requests share a wait. Account for the average tile
 	// cost even if another client has already taken this slot.
-	if (!m_map_slots)
+	if (!m_tilemap_slots)
 	{
 		m_internal_phase += xavix_device::CLOCK_DIVIDER * m_tilemap_wait;
 		if (m_internal_phase >= m_line_clocks)
@@ -906,22 +906,22 @@ u8 xavix_bus_device::cpu_internal_access(bool forced_wait)
 	// A scaled CPU can meet a RAM scan on any subcycle. Retire pending
 	// sprite reads even when the CPU already has to wait.
 	bool const check_scan = (m_cpu->bus_phase() == m_ram_scan_phase) || (m_cpu->clock() != clock() / xavix_device::CLOCK_DIVIDER);
-	if ((m_sprite_head != m_sprite_tail) || (!wait && (m_map_slots || check_scan)))
+	if ((m_ram_head != m_ram_tail) || (!wait && (m_tilemap_slots || check_scan)))
 	{
 		u64 const now = cpu_access_clock();
-		if ((now % RAM_SCAN_CLOCKS == RAM_SCAN_START) || (m_map_slots && (tilemap_slot(now, 1) >= 0)))
+		if ((now % RAM_SCAN_CLOCKS == RAM_SCAN_START) || (m_tilemap_slots && (tilemap_slot(now, 1) >= 0)))
 			wait = std::max<u8>(1, wait);
 
-		while (m_sprite_head != m_sprite_tail)
+		while (m_ram_head != m_ram_tail)
 		{
-			sprite_read const &read = m_sprite_reads[m_sprite_head];
+			ram_read const &read = m_ram_queue[m_ram_head];
 			if (now < read.start + read.length)
 			{
 				if ((now >= read.start) && !BIT(now - read.start, 0))
 					wait = std::max<u8>(1, wait);
 				break;
 			}
-			++m_sprite_head;
+			++m_ram_head;
 		}
 	}
 

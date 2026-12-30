@@ -16,7 +16,7 @@ public:
 	xavix_piano_controller_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock = 0);
 
 	template <u32 Row> auto key_callback() { return m_keys_cb[Row].bind(); }
-	template <typename... T> void set_event_callback(T &&... args) { m_event_out_cb.set(std::forward<T>(args)...); }
+	template <typename... T> void set_event_callback(T &&... args) { m_event_cb.set(std::forward<T>(args)...); }
 
 	u8 data_r() const { return m_data; }
 	void clock_w(bool clock, bool driven);
@@ -39,7 +39,7 @@ private:
 	TIMER_CALLBACK_MEMBER(event_timer);
 	void light_w(offs_t offset, u8 data);
 
-	device_delegate<void ()> m_event_out_cb;
+	device_delegate<void ()> m_event_cb;
 	devcb_read8::array<3> m_keys_cb;
 	required_device<pwm_display_device> m_led_pwm;
 	output_finder<14> m_key_lights;

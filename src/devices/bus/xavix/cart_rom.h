@@ -45,7 +45,7 @@ protected:
 private:
 	void write_i2c(offs_t offset, uint8_t data);
 
-	uint8_t m_buscontrol[3];
+	uint8_t m_bus_control[3];
 	uint8_t const m_bus_write_control_index;
 	uint8_t const m_bus_write_control_mask;
 };

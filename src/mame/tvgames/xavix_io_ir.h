@@ -18,7 +18,7 @@ class xavix_optical_pulse_device_base : public device_t
 {
 public:
 	template <typename T> void set_screen(T &&tag) { m_screen.set_tag(std::forward<T>(tag)); }
-	template <typename... T> void set_event_callback(T &&... args) { m_event_out_cb.set(std::forward<T>(args)...); }
+	template <typename... T> void set_event_callback(T &&... args) { m_event_cb.set(std::forward<T>(args)...); }
 
 protected:
 	xavix_optical_pulse_device_base(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, u32 clock, const char *timer_name);
@@ -30,7 +30,7 @@ protected:
 private:
 	TIMER_CALLBACK_MEMBER(event_timer);
 
-	device_delegate<void ()> m_event_out_cb;
+	device_delegate<void ()> m_event_cb;
 	required_device<screen_device> m_screen;
 	const char *const m_timer_name;
 	emu_timer *m_event_timer;
@@ -43,7 +43,7 @@ class xavix_ir_report_device_base : public device_t
 public:
 	// Ordinary all-ones payloads are transmitted; this value suppresses a report.
 	static constexpr u32 NO_SEQUENCE = 0xffffffff;
-	template <typename... T> void set_event_callback(T &&... args) { m_event_out_cb.set(std::forward<T>(args)...); }
+	template <typename... T> void set_event_callback(T &&... args) { m_event_cb.set(std::forward<T>(args)...); }
 	int data_r() const { return m_data; }
 	void vblank_w(int state);
 
@@ -60,7 +60,7 @@ protected:
 
 	void set_bit_ticks(u32 ticks) { m_bit_ticks = ticks; }
 	template <u32 N> void set_report_bits(u8 bits) { static_assert(N < 8); m_report_bits[N] = bits; }
-	void receiver_event() { m_event_out_cb(); }
+	void receiver_event() { m_event_cb(); }
 	void schedule_bit(u32 ticks) { m_bit_timer->adjust(clocks_to_attotime(ticks)); }
 	void finish_report(bool stop_cell = false, u32 gap_ticks = 0);
 	u32 report_bits() const { return m_report_bits[m_report_index]; }
@@ -77,7 +77,7 @@ private:
 	void start_report(u32 report);
 	u32 next_report(u32 report) const;
 
-	device_delegate<void ()> m_event_out_cb;
+	device_delegate<void ()> m_event_cb;
 	emu_timer *m_frame_timer;
 	emu_timer *m_bit_timer;
 	std::array<u32, 8> m_latched_report;

@@ -21,7 +21,7 @@
 
 xavix_optical_pulse_device_base::xavix_optical_pulse_device_base(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, u32 clock, const char *timer_name)
 	: device_t(mconfig, type, tag, owner, clock)
-	, m_event_out_cb(*this)
+	, m_event_cb(*this)
 	, m_screen(*this, finder_base::DUMMY_TAG)
 	, m_timer_name(timer_name)
 {
@@ -29,7 +29,7 @@ xavix_optical_pulse_device_base::xavix_optical_pulse_device_base(const machine_c
 
 void xavix_optical_pulse_device_base::device_start()
 {
-	m_event_out_cb.resolve_safe();
+	m_event_cb.resolve_safe();
 	m_event_timer = timer_alloc(&xavix_optical_pulse_device_base::event_timer, m_timer_name, this);
 	save_item(NAME(m_events_remaining));
 }
@@ -52,7 +52,7 @@ void xavix_optical_pulse_device_base::schedule_events(u8 count)
 
 TIMER_CALLBACK_MEMBER(xavix_optical_pulse_device_base::event_timer)
 {
-	m_event_out_cb();
+	m_event_cb();
 	if (!--m_events_remaining)
 		m_event_timer->adjust(attotime::never);
 }
@@ -62,7 +62,7 @@ xavix_ir_report_device_base::xavix_ir_report_device_base(const machine_config &m
 	: device_t(mconfig, type, tag, owner, clock)
 	, m_data(1)
 	, m_bit_ticks(bit_ticks)
-	, m_event_out_cb(*this)
+	, m_event_cb(*this)
 	, m_report_bits{}
 	, m_report_count(u8(report_bits.size()))
 {
@@ -73,7 +73,7 @@ xavix_ir_report_device_base::xavix_ir_report_device_base(const machine_config &m
 
 void xavix_ir_report_device_base::device_start()
 {
-	m_event_out_cb.resolve_safe();
+	m_event_cb.resolve_safe();
 	assert(m_bit_ticks);
 	for (u32 report = 0; report != m_report_count; ++report)
 		assert(m_report_bits[report] && m_report_bits[report] <= 32);

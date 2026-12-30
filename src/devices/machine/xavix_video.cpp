@@ -69,7 +69,7 @@ xavix_video_device::xavix_video_device(const machine_config &mconfig, device_typ
 	, m_nmi_cb(*this)
 	, m_vblank_cb(*this)
 	, m_sprite_dma_source_cb(*this, 0xff)
-	, m_sprite_request_cb(*this)
+	, m_sprite_dma_request_cb(*this)
 	, m_spriteram(*this, "spriteram")
 	, m_tilemap_regs(*this, "tilemap%u_regs", 1U)
 	, m_graphics_palram_sh(*this, "graphics_palram_sh")
@@ -266,7 +266,7 @@ void xavix_video_device::device_start()
 	decode_graphics();
 	m_video_read_cb.resolve();
 	m_tilemap_demand_cb.resolve_safe();
-	m_sprite_request_cb.resolve();
+	m_sprite_dma_request_cb.resolve();
 	screen().register_screen_bitmap(m_pen_bitmap);
 	m_color_effect_palette = std::make_unique<pen_t[]>(palette().entries() * COLOR_EFFECT_NOISE_LEVELS);
 
@@ -774,8 +774,8 @@ void xavix_video_device::sprite_dma_ctrl_w(u8 data)
 	// not abort a transfer, and reasserting it does not postpone the next byte.
 	m_sprite_dma_count = m_sprite_dma_len;
 	m_sprite_dma_row = 0;
-	if (start && !m_sprite_request_cb.isnull())
-		m_sprite_request_cb();
+	if (start && !m_sprite_dma_request_cb.isnull())
+		m_sprite_dma_request_cb();
 	else if (start)
 	{
 		// General DMA can also write the control register, outside a CPU cycle.
@@ -812,7 +812,7 @@ void xavix_video_device::grant_sprite_dma(u32 bytes, u32 clocks, bool shared)
 	m_sprite_dma_timer->adjust(interval, bytes, interval);
 }
 
-void xavix_video_device::accept_sprite_read()
+void xavix_video_device::accept_sprite_dma_read()
 {
 	// Finish displayed rows before changing sprite RAM; mapped source reads
 	// may return through video registers, whose readback must not advance DMA.
@@ -841,7 +841,7 @@ void xavix_video_device::accept_sprite_read()
 
 TIMER_CALLBACK_MEMBER(xavix_video_device::sprite_dma_tick)
 {
-	accept_sprite_read();
+	accept_sprite_dma_read();
 
 	// The scheduler can run the next CPU access only once another
 	// complete CPU cycle fits. Allow for this before resuming free-running
@@ -1004,7 +1004,7 @@ u8 xavix_video_device::video_bus_r()
 	return machine().time() < m_bus_expiry ? m_bus_data : 0xff;
 }
 
-u8 xavix_video_device::read_low_bus_bypass(u32 address)
+u8 xavix_video_device::read_lowbus_bypass(u32 address)
 {
 	address &= 0x7fff;
 

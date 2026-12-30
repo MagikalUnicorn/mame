@@ -31,7 +31,7 @@ xavix_tamagotchi_ir_device::xavix_tamagotchi_ir_device(
 	: device_t(mconfig, XAVIX_TAMAGOTCHI_IR, tag, owner, clock)
 	, xavix_ir_receiver_interface(*this, TX_SILENCE_TICKS, false)
 	, m_stream(*this, "stream")
-	, m_event_out_cb(*this)
+	, m_event_cb(*this)
 	, m_receive_phase(receive_phase::IDLE)
 	, m_rx_data(1)
 	, m_transmit_frame(false)
@@ -45,7 +45,7 @@ void xavix_tamagotchi_ir_device::device_add_mconfig(machine_config &config)
 
 void xavix_tamagotchi_ir_device::device_start()
 {
-	m_event_out_cb.resolve_safe();
+	m_event_cb.resolve_safe();
 
 	assert(clock());
 	m_poll_timer = timer_alloc(FUNC(xavix_tamagotchi_ir_device::poll_stream), this);
@@ -144,7 +144,7 @@ void xavix_tamagotchi_ir_device::start_receive_mark(receive_phase phase, u32 tic
 	m_receive_phase = phase;
 	m_rx_data = 0;
 	// The demodulator is idle high; event 1 records only each carrier-burst falling edge.
-	m_event_out_cb();
+	m_event_cb();
 	m_receive_timer->adjust(attotime::from_ticks(ticks, clock()));
 }
 

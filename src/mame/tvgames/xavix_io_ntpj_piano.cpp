@@ -16,7 +16,7 @@ DEFINE_DEVICE_TYPE(XAVIX_PIANO_CONTROLLER, xavix_piano_controller_device, "xavix
 
 xavix_piano_controller_device::xavix_piano_controller_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock)
 	: device_t(mconfig, XAVIX_PIANO_CONTROLLER, tag, owner, clock)
-	, m_event_out_cb(*this)
+	, m_event_cb(*this)
 	, m_keys_cb(*this, 0)
 	, m_led_pwm(*this, "led_pwm")
 	, m_key_lights(*this, "piano_key_light%u", 0U)
@@ -32,7 +32,7 @@ void xavix_piano_controller_device::device_add_mconfig(machine_config &config)
 
 void xavix_piano_controller_device::device_start()
 {
-	m_event_out_cb.resolve_safe();
+	m_event_cb.resolve_safe();
 
 	m_event_timer = timer_alloc(FUNC(xavix_piano_controller_device::event_timer), this);
 
@@ -109,5 +109,5 @@ void xavix_piano_controller_device::light_w(offs_t offset, u8 data)
 
 TIMER_CALLBACK_MEMBER(xavix_piano_controller_device::event_timer)
 {
-	m_event_out_cb();
+	m_event_cb();
 }

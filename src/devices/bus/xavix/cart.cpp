@@ -89,8 +89,8 @@ std::pair<std::error_condition, std::string> xavix_cart_slot_device::call_load()
 		uint32_t const size_bytes = uint32_t(size);
 		m_cart->rom_alloc(size_bytes);
 		if (softlist)
-			std::copy_n(source, size_bytes, m_cart->get_rom_base());
-		else if (fread(m_cart->get_rom_base(), size_bytes) != size_bytes)
+			std::copy_n(source, size_bytes, m_cart->rom_base());
+		else if (fread(m_cart->rom_base(), size_bytes) != size_bytes)
 			return std::make_pair(std::errc::io_error, "Error reading cartridge file");
 	}
 

@@ -30,7 +30,7 @@ public:
 
 	using xavix_interrupt_vector_delegate = device_delegate<int16_t (int source, int low_byte)>;
 
-	template <typename... T> void set_interrupt_vector_callback(T &&... args) { m_interrupt_vector_callback.set(std::forward<T>(args)...); }
+	template <typename... T> void set_interrupt_vector_callback(T &&... args) { m_interrupt_vector_cb.set(std::forward<T>(args)...); }
 	template <typename... T> void set_bus_read_callback(T &&... args) { m_bus_read_cb.set(std::forward<T>(args)...); }
 	template <typename... T> void set_bus_write_callback(T &&... args) { m_bus_write_cb.set(std::forward<T>(args)...); }
 	u8 bus_phase() const { return m_bus_phase; }
@@ -212,7 +212,7 @@ protected:
 
 #undef O
 
-	xavix_interrupt_vector_delegate m_interrupt_vector_callback;
+	xavix_interrupt_vector_delegate m_interrupt_vector_cb;
 
 	// XaviX retains the decimal flag, but arithmetic is always binary.
 	void do_adc(uint8_t val) { do_adc_nd(val); }

@@ -118,9 +118,9 @@ private:
 	u8 legacy_code_r(offs_t address);
 	void program_ram_w(offs_t offset, u8 data);
 	void check_program_ram();
-	u8 read_low_bus_bypass(u32 address);
+	u8 read_lowbus_bypass(u32 address);
 	TIMER_CALLBACK_MEMBER(reset_changed);
-	u8 lightgun_r(offs_t offset);
+	u8 lightgun1_r(offs_t offset);
 	u8 lightgun2_r(offs_t offset);
 	u8 sleep_ctrl_r();
 	void sleep_ctrl_w(u8 data);

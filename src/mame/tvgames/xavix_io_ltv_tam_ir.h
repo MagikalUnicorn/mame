@@ -18,7 +18,7 @@ class xavix_tamagotchi_ir_device : public device_t, public xavix_ir_receiver_int
 public:
 	xavix_tamagotchi_ir_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock);
 
-	template <typename... T> void set_event_callback(T &&... args) { m_event_out_cb.set(std::forward<T>(args)...); }
+	template <typename... T> void set_event_callback(T &&... args) { m_event_cb.set(std::forward<T>(args)...); }
 
 	int data_r() const { return m_rx_data; }
 	void tx_w(int state);
@@ -72,7 +72,7 @@ private:
 
 	required_device<bitbanger_device> m_stream;
 	util::notifier_subscription m_media_notifier;
-	device_delegate<void ()> m_event_out_cb;
+	device_delegate<void ()> m_event_cb;
 	emu_timer *m_poll_timer;
 	emu_timer *m_receive_timer;
 

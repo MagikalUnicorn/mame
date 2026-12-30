@@ -19,7 +19,7 @@ public:
 	template <u32 Row> auto key_callback() { return m_keys_cb[Row].bind(); }
 	auto right_shift_callback() { return m_right_shift_cb.bind(); }
 	template <u32 Player> auto player_callback() { return m_players_cb[Player].bind(); }
-	template <typename... T> void set_event_callback(T &&... args) { m_event_out_cb.set(std::forward<T>(args)...); }
+	template <typename... T> void set_event_callback(T &&... args) { m_event_cb.set(std::forward<T>(args)...); }
 
 	u8 data_r() const { return m_data; }
 	void serial_w(bool clock, bool link_active, bool data, bool data_driven);
@@ -55,7 +55,7 @@ private:
 	void start_report();
 	void schedule_event();
 
-	device_delegate<void ()> m_event_out_cb;
+	device_delegate<void ()> m_event_cb;
 	devcb_read8::array<8> m_keys_cb;
 	devcb_read_line m_right_shift_cb;
 	devcb_read8::array<2> m_players_cb;

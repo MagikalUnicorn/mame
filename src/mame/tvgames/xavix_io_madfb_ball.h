@@ -19,7 +19,7 @@ public:
 	// construction/destruction
 	xavix_madfb_ball_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock);
 
-	template <typename... T> void set_event_callback(T &&... args) { m_event_out_cb.set(std::forward<T>(args)...); }
+	template <typename... T> void set_event_callback(T &&... args) { m_event_cb.set(std::forward<T>(args)...); }
 
 	DECLARE_INPUT_CHANGED_MEMBER(changed);
 
@@ -35,7 +35,7 @@ private:
 	TIMER_CALLBACK_MEMBER(event_timer);
 	void update_event_rate();
 
-	device_delegate<void ()> m_event_out_cb;
+	device_delegate<void ()> m_event_cb;
 	required_ioport m_in;
 	emu_timer *m_event_timer;
 };

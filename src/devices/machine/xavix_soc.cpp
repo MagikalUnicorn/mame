@@ -132,7 +132,7 @@ void xavix_soc_device_base::common_lowbus_map(address_map &map, required_device<
 	map(0x0000, 0x3fff).ram().share(m_mainram);
 
 	// Light guns / pens 1 and 2
-	map(0x6ffc, 0x6fff).r(FUNC(xavix_soc_device_base::lightgun_r));
+	map(0x6ffc, 0x6fff).r(FUNC(xavix_soc_device_base::lightgun1_r));
 	map(0x7b18, 0x7b1b).r(FUNC(xavix_soc_device_base::lightgun2_r));
 
 	// Sound registers
@@ -245,7 +245,7 @@ void xavix_soc_device::device_add_mconfig(machine_config &config)
 	m_video->set_sprite_row_callback(m_bus, FUNC(xavix_bus_device::request_sprite_row));
 	m_video->sprite_dma_source_callback().set([this] (offs_t offset) -> u8
 	{
-		m_bus->sprite_access();
+		m_bus->sprite_dma_access();
 		return m_lowbus.read_byte(offset);
 	});
 
@@ -318,7 +318,7 @@ void superxavix_soc_device::device_add_mconfig(machine_config &config)
 
 	superxavix_video_device &video(SUPERXAVIX_VIDEO(config, m_video, DERIVED_CLOCK(1, 1)));
 	video.sprite_dma_source_callback().set([this] (offs_t offset) -> u8 { return m_lowbus.read_byte(offset); });
-	video.set_sprite_request_callback(m_bus, FUNC(superxavix_bus_device::sprite_request));
+	video.set_sprite_dma_request_callback(m_bus, FUNC(superxavix_bus_device::sprite_dma_request));
 
 	configure_common(config, xavix_generation::SUPER_XAVIX);
 
@@ -753,16 +753,16 @@ void xavix_soc_device_base::program_ram_w(offs_t offset, u8 data)
 u8 xavix_soc_device_base::read_banked_data_bypass(u32 address)
 {
 	// Code sees the 23-bit external address; data retains board-specific bank qualifiers.
-	return xavix_bus_timing::external_access(address) ? m_external_data_read_cb(address) : read_low_bus_bypass(address);
+	return xavix_bus_timing::external_access(address) ? m_external_data_read_cb(address) : read_lowbus_bypass(address);
 }
 
-u8 xavix_soc_device_base::read_low_bus_bypass(u32 address)
+u8 xavix_soc_device_base::read_lowbus_bypass(u32 address)
 {
 	address &= 0x7fff;
-	return address < m_mainram.length() ? m_mainram[address] : m_video->read_low_bus_bypass(address);
+	return address < m_mainram.length() ? m_mainram[address] : m_video->read_lowbus_bypass(address);
 }
 
-u8 xavix_soc_device_base::lightgun_r(offs_t offset)
+u8 xavix_soc_device_base::lightgun1_r(offs_t offset)
 {
 	return m_lightgun_read_cb(offset);
 }
@@ -786,7 +786,7 @@ u32 xavix_soc_device_base::screen_update(screen_device &screen, bitmap_rgb32 &bi
 template <typename Bus>
 u8 xavix_two_area_soc_device_base<Bus>::external_select_bit() const
 {
-	return xavix_bus_timing::region_select_bit(m_external_control[2]);
+	return xavix_bus_timing::area_select_bit(m_external_control[2]);
 }
 
 template <typename Bus>

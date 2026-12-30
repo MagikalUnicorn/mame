@@ -74,7 +74,7 @@ void superxavix_bus_device::device_start()
 	save_item(NAME(m_internal_grant.last));
 	save_item(NAME(m_external_cpu));
 	save_item(NAME(m_release_end));
-	save_item(NAME(m_sprite_ready));
+	save_item(NAME(m_sprite_dma_ready));
 	save_item(NAME(m_read_ready));
 	save_item(NAME(m_write_ready));
 	save_item(NAME(m_internal_pending));
@@ -110,7 +110,7 @@ void superxavix_bus_device::device_reset()
 	m_internal_cpu = 0;
 	m_external_cpu = 0;
 	m_release_end = 0;
-	m_sprite_ready = 0;
+	m_sprite_dma_ready = 0;
 	m_read_ready = 0;
 	m_write_ready = 0;
 	m_internal_pending = 0;
@@ -169,7 +169,7 @@ inline ATTR_FORCE_INLINE u16 superxavix_bus_device::internal_requests(u64 cycle)
 	u16 const blocked = cycle == m_internal_grant.last + 1 ? m_internal_blocked : 0;
 	u16 const plotter = (m_plotter->access_requested() && m_plotter->request_address() < 0x8000) ? PLOTTER : 0;
 	u16 const requests = ((pending_requests(m_internal_pending, cycle) | plotter) & ~blocked)
-			| ((m_video->sprite_dma_active() && cycle >= m_sprite_ready) ? SPRITE : 0)
+			| ((m_video->sprite_dma_active() && cycle >= m_sprite_dma_ready) ? SPRITE : 0)
 			| ((m_dma->write_requested() && cycle >= m_write_ready) ? DMA : 0);
 	if (m_internal_grant.display_wait(cycle)
 			&& select_request(requests | DISPLAY, m_internal_grant.priority(m_internal, cycle), false) == DISPLAY)
@@ -370,9 +370,9 @@ void superxavix_bus_device::dma_request()
 	schedule_bus();
 }
 
-void superxavix_bus_device::sprite_request()
+void superxavix_bus_device::sprite_dma_request()
 {
-	m_sprite_ready = current_clock() + 2;
+	m_sprite_dma_ready = current_clock() + 2;
 	schedule_bus();
 }
 
@@ -541,8 +541,8 @@ void superxavix_bus_device::internal_update(u64 cycle)
 			switch (client)
 			{
 			case SPRITE:
-				m_video->accept_sprite_read();
-				m_sprite_ready = cycle + 2;
+				m_video->accept_sprite_dma_read();
+				m_sprite_dma_ready = cycle + 2;
 				break;
 			case PLOTTER:
 				m_plotter->accept_access(1);

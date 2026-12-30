@@ -57,7 +57,7 @@ public:
 	struct fetch_demand
 	{
 		fetch_addresses graphics;
-		u8 map_slots;
+		u8 tilemap_slots;
 		u32 map_reads_8;
 		u32 map_reads_16;
 		u32 header_bytes;
@@ -78,19 +78,19 @@ public:
 	auto nmi_callback() { return m_nmi_cb.bind(); }
 	auto vblank_callback() { return m_vblank_cb.bind(); }
 	auto sprite_dma_source_callback() { return m_sprite_dma_source_cb.bind(); }
-	template <typename... T> void set_sprite_request_callback(T &&... args) { m_sprite_request_cb.set(std::forward<T>(args)...); }
+	template <typename... T> void set_sprite_dma_request_callback(T &&... args) { m_sprite_dma_request_cb.set(std::forward<T>(args)...); }
 
 	virtual void map(address_map &map) ATTR_COLD;
 	virtual u32 screen_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect);
 	void observe_bus_read(u16 address, u8 data);
-	u8 read_low_bus_bypass(u32 address);
+	u8 read_lowbus_bypass(u32 address);
 	fetch_demand begin_scanline(u32 line_clocks);
 	fetch_demand scanline_fetches(int ahead = 0) const;
 	offs_t tilemap_fetch_address(int slot) const;
 	int fetch_origin() const { return -counter_offset().first * PICTURE_PIXEL_CLOCKS; }
 	int sprite_dma_active() const { return (m_sprite_dma_ctrl & SPRITE_DMA_RUN) != 0; }
 	bool sprite_dma_cpu_started() const { return m_sprite_dma_cpu_started; }
-	void accept_sprite_read();
+	void accept_sprite_dma_read();
 	void run_sprite_dma();
 	void grant_sprite_dma(u32 bytes, u32 clocks, bool shared);
 
@@ -356,7 +356,7 @@ protected:
 	devcb_write_line m_nmi_cb;
 	devcb_write_line m_vblank_cb;
 	devcb_read8 m_sprite_dma_source_cb;
-	device_delegate<void ()> m_sprite_request_cb;
+	device_delegate<void ()> m_sprite_dma_request_cb;
 	required_shared_ptr<u8> m_spriteram;
 	required_shared_ptr_array<u8, 2> m_tilemap_regs;
 	required_shared_ptr<u8> m_graphics_palram_sh;

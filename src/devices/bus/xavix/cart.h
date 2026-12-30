@@ -28,7 +28,7 @@ public:
 	virtual void write_bus_control(offs_t offset, uint8_t data) { }
 
 	void rom_alloc(uint32_t size);
-	uint8_t *get_rom_base() { return m_rom; }
+	uint8_t *rom_base() { return m_rom; }
 
 protected:
 	device_xavix_cart_interface(const machine_config &mconfig, device_t &device);

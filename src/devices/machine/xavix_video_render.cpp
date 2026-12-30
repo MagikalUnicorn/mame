@@ -1037,7 +1037,7 @@ auto xavix_video_device::collect_fetches(int line, sprite_candidates *sprites) c
 	if ((maps.narrow == FETCH_COLUMNS) && !maps.wide)
 	{
 		int const y = line + picture_offset().second;
-		result.map_slots = (y == PICTURE_END_ROW - 1) ? FETCH_MIDPOINT + 1 : FETCH_COLUMNS + 1;
+		result.tilemap_slots = (y == PICTURE_END_ROW - 1) ? FETCH_MIDPOINT + 1 : FETCH_COLUMNS + 1;
 	}
 	result.map_reads_8 = maps.narrow;
 	result.map_reads_16 = maps.wide;

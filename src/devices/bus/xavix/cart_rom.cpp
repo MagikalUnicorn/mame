@@ -43,7 +43,7 @@ xavix_rom_plain_device::xavix_rom_plain_device(const machine_config &mconfig, co
 xavix_rom_i2c_base_device::xavix_rom_i2c_base_device(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, uint32_t clock, uint8_t bus_write_control_index, uint8_t bus_write_control_mask) :
 	xavix_rom_plain_device(mconfig, type, tag, owner, clock),
 	m_i2cmem(*this, "i2cmem"),
-	m_buscontrol{},
+	m_bus_control{},
 	m_bus_write_control_index(bus_write_control_index),
 	m_bus_write_control_mask(bus_write_control_mask)
 {
@@ -130,7 +130,7 @@ void xavix_rom_i2c_base_device::device_start()
 {
 	xavix_rom_plain_device::device_start();
 
-	save_item(NAME(m_buscontrol));
+	save_item(NAME(m_bus_control));
 }
 
 uint8_t xavix_rom_plain_device::read_cart(offs_t offset)
@@ -146,12 +146,12 @@ void xavix_rom_plain_device::write_cart(offs_t offset, uint8_t data)
 void xavix_rom_i2c_base_device::write_bus_control(offs_t offset, uint8_t data)
 {
 	LOGMASKED(LOG_I2C, "%s: Bus control write %08x = %02x\n", machine().describe_context(), offset, data);
-	m_buscontrol[offset] = data;
+	m_bus_control[offset] = data;
 }
 
 void xavix_rom_i2c_base_device::write_cart(offs_t offset, uint8_t data)
 {
-	if ((m_buscontrol[m_bus_write_control_index] & m_bus_write_control_mask) && (offset == 0x3fffff))
+	if ((m_bus_control[m_bus_write_control_index] & m_bus_write_control_mask) && (offset == 0x3fffff))
 		write_i2c(offset, data);
 	else
 		LOGMASKED(LOG_ROM, "%s: ROM write %08x = %02x\n", machine().describe_context(), offset, data);
@@ -166,7 +166,7 @@ uint8_t xavix_rom_i2c_base_device::read_cart(offs_t offset)
 
 std::optional<uint8_t> xavix_rom_i2c_base_device::read_aux(offs_t offset)
 {
-	if (!(m_buscontrol[1] & 0x08) || (offset != 0x5fffff))
+	if (!(m_bus_control[1] & 0x08) || (offset != 0x5fffff))
 		return std::nullopt;
 
 	if (!machine().side_effects_disabled())

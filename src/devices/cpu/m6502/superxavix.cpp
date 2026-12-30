@@ -660,7 +660,7 @@ u8 superxavix_device::read_vector(bool nmi, bool low)
 	if (m_access_kind != access_kind::NONE)
 		return memory_access(m_access_address, access_kind::DATA);
 
-	bool const internal = !m_interrupt_vector_callback.isnull() && m_interrupt_vector_callback(nmi ? 0 : 1, low ? 1 : 0) != -1;
+	bool const internal = !m_interrupt_vector_cb.isnull() && m_interrupt_vector_cb(nmi ? 0 : 1, low ? 1 : 0) != -1;
 	u32 const address = (internal ? 0x7ffa : 0xfffa) + (nmi ? 0 : 4) + (low ? 0 : 1);
 	return memory_access(address, access_kind::DATA);
 }

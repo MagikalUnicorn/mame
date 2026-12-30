@@ -19,7 +19,7 @@ DEFINE_DEVICE_TYPE(XAVIX_MTRK_WHEEL, xavix_mtrk_wheel_device, "xavix_mtrk_wheel"
 
 xavix_mtrk_wheel_device::xavix_mtrk_wheel_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock) :
 	device_t(mconfig, XAVIX_MTRK_WHEEL, tag, owner, clock),
-	m_event_out_cb(*this),
+	m_event_cb(*this),
 	m_in(*this, "WHEEL"),
 	m_direction(0),
 	m_rate(0)
@@ -42,7 +42,7 @@ ioport_constructor xavix_mtrk_wheel_device::device_input_ports() const
 
 void xavix_mtrk_wheel_device::device_start()
 {
-	m_event_out_cb.resolve_safe();
+	m_event_cb.resolve_safe();
 
 	m_event_timer = timer_alloc(FUNC(xavix_mtrk_wheel_device::event_timer), this);
 
@@ -59,7 +59,7 @@ void xavix_mtrk_wheel_device::device_reset()
 
 TIMER_CALLBACK_MEMBER(xavix_mtrk_wheel_device::event_timer)
 {
-	m_event_out_cb();
+	m_event_cb();
 }
 
 void xavix_mtrk_wheel_device::update_event_rate()

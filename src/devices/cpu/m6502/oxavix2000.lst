@@ -818,17 +818,17 @@ brk_xav_imp
 	m_P |= F_I;
 	if(m_interrupt_is_nmi) {
 		standard_irq_callback(NMI_LINE, m_PC);
-		if (m_interrupt_vector_callback.isnull())
+		if (m_interrupt_vector_cb.isnull())
 		{
 			m_PC = read_arg(0xfffa);
 			m_PC = set_h(m_PC, read_arg(0xfffb));
 		}
 		else
 		{
-			if (m_interrupt_vector_callback(0,1) != -1)
+			if (m_interrupt_vector_cb(0,1) != -1)
 			{
-				m_PC = m_interrupt_vector_callback(0,1);
-				m_PC = set_h(m_PC, m_interrupt_vector_callback(0,0));
+				m_PC = m_interrupt_vector_cb(0,1);
+				m_PC = set_h(m_PC, m_interrupt_vector_cb(0,0));
 			}
 			else
 			{
@@ -839,17 +839,17 @@ brk_xav_imp
 	} else {
 		if(m_irq_taken)
 			standard_irq_callback(IRQ_LINE, m_PC);
-		if (m_interrupt_vector_callback.isnull())
+		if (m_interrupt_vector_cb.isnull())
 		{
 			m_PC = read_arg(0xfffe);
 			m_PC = set_h(m_PC, read_arg(0xffff));
 		}
 		else
 		{
-			if (m_interrupt_vector_callback(1,1) != -1)
+			if (m_interrupt_vector_cb(1,1) != -1)
 			{
-				m_PC = m_interrupt_vector_callback(1,1);
-				m_PC = set_h(m_PC, m_interrupt_vector_callback(1,0));
+				m_PC = m_interrupt_vector_cb(1,1);
+				m_PC = set_h(m_PC, m_interrupt_vector_cb(1,0));
 			}
 			else
 			{

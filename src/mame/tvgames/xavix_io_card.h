@@ -13,7 +13,7 @@
 class xavix_card_reader_device_base : public device_t
 {
 public:
-	template <typename... T> void set_event_callback(T &&... args) { m_event_out_cb.set(std::forward<T>(args)...); }
+	template <typename... T> void set_event_callback(T &&... args) { m_event_cb.set(std::forward<T>(args)...); }
 	void scan_card(int state);
 
 protected:
@@ -33,7 +33,7 @@ protected:
 private:
 	TIMER_CALLBACK_MEMBER(event_timer);
 
-	device_delegate<void ()> m_event_out_cb;
+	device_delegate<void ()> m_event_cb;
 	emu_timer *m_event_timer;
 	u8 m_event_count;
 	u8 m_event_index;

@@ -24,7 +24,7 @@ DEFINE_DEVICE_TYPE(XAVIX_TVPC_CONTROLLER, xavix_tvpc_controller_device, "xavix_t
 xavix_tvpc_controller_device::xavix_tvpc_controller_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock)
 	: device_t(mconfig, XAVIX_TVPC_CONTROLLER, tag, owner, clock)
 	, device_rtc_interface(mconfig, *this)
-	, m_event_out_cb(*this)
+	, m_event_cb(*this)
 	, m_keys_cb(*this, 0)
 	, m_right_shift_cb(*this, 0)
 	, m_players_cb(*this, 0)
@@ -34,7 +34,7 @@ xavix_tvpc_controller_device::xavix_tvpc_controller_device(const machine_config 
 
 void xavix_tvpc_controller_device::device_start()
 {
-	m_event_out_cb.resolve_safe();
+	m_event_cb.resolve_safe();
 
 	m_event_timer = timer_alloc(FUNC(xavix_tvpc_controller_device::event_timer), this);
 	m_clock_timer = timer_alloc(FUNC(xavix_tvpc_controller_device::clock_timer), this);
@@ -302,7 +302,7 @@ void xavix_tvpc_controller_device::vblank_w(int state)
 
 TIMER_CALLBACK_MEMBER(xavix_tvpc_controller_device::event_timer)
 {
-	m_event_out_cb();
+	m_event_cb();
 }
 
 bool xavix_tvpc_controller_device::rtc_feature_leap_year() const

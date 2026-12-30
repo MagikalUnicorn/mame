@@ -114,7 +114,7 @@ public:
 	u16 idle_ram_address();
 	u8 undriven_r(u8 last_data, u8 access_clocks);
 	u8 sample_external_r(u8 last_data);
-	void sprite_access();
+	void sprite_dma_access();
 	void sound_read(offs_t address, u8 data);
 	void update_bus_demand();
 	int request_sprite_row(offs_t address, u8 bytes, int start_clock);
@@ -131,7 +131,7 @@ private:
 	// The first tile grant is 36 clocks into the scan modulo 42 on NTSC.
 	// Only the relative phase is known. Use the earliest matching scan.
 	static constexpr u32 RAM_SCAN_START = 16;
-	static constexpr u32 MAP_FIRST_CLOCK = COLUMN_CLOCKS - xavix_video_device::PICTURE_PIXEL_CLOCKS;
+	static constexpr u32 TILEMAP_FIRST_CLOCK = COLUMN_CLOCKS - xavix_video_device::PICTURE_PIXEL_CLOCKS;
 	static constexpr u8 LOW_READ_CLOCKS = 4;
 	static constexpr u8 MIN_WAIT_READ_CLOCKS = 6;
 
@@ -147,7 +147,7 @@ private:
 		u8 data;
 	};
 
-	struct sprite_read
+	struct ram_read
 	{
 		u64 start;
 		u16 address;
@@ -181,7 +181,7 @@ private:
 	u32 m_sound_reads;
 	u32 m_line_sound_reads;
 	std::array<sound_access, 256> m_sound_queue;
-	u8 m_sound_position;
+	u8 m_sound_tail;
 	u8 m_sound_head;
 	xavix_video_device::fetch_addresses m_graphics_fetches;
 	u64 m_grid_start;
@@ -195,12 +195,12 @@ private:
 	u8 m_sample_byte;
 	u64 m_cpu_origin;
 	u8 m_ram_scan_phase;
-	u8 m_map_slots;
+	u8 m_tilemap_slots;
 	// At least 14 clocks between rows, at most one delayed RAM scan
 	// per 168 clocks, plus the four entries in flight at blanking.
-	std::array<sprite_read, 256> m_sprite_reads;
-	u8 m_sprite_head;
-	u8 m_sprite_tail;
+	std::array<ram_read, 256> m_ram_queue;
+	u8 m_ram_head;
+	u8 m_ram_tail;
 	u32 m_tilemap_wait;
 	std::array<u32, 6> m_isolated_wait;
 	std::array<u32, 6> m_sustained_wait;
@@ -243,7 +243,7 @@ public:
 	u32 cpu_burst_clocks(u32 sequential, u32 first, u32 &data_clocks);
 	void sound_request(bool envelope, u32 address);
 	void dma_request();
-	void sprite_request();
+	void sprite_dma_request();
 
 	// Peripheral scheduling
 	superxavix_deadline next_update() const { return { m_next_grant, m_update_order }; }
@@ -320,7 +320,7 @@ private:
 	u64 m_internal_cpu;
 	u64 m_external_cpu;
 	u64 m_release_end;
-	u64 m_sprite_ready;
+	u64 m_sprite_dma_ready;
 	u64 m_read_ready;
 	u64 m_write_ready;
 	u16 m_internal_pending;

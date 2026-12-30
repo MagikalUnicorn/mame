@@ -39,7 +39,7 @@ xavix_device::xavix_device(const machine_config &mconfig, device_type type, cons
 	m_full_bank_register_decode(full_bank_register_decode),
 	m_lowbus_config("lowbus", ENDIANNESS_LITTLE, 8, 15),
 	m_extbus_config("extbus", ENDIANNESS_LITTLE, 8, 24),
-	m_interrupt_vector_callback(*this),
+	m_interrupt_vector_cb(*this),
 	m_use_separate_codebank_stack(use_separate_codebank_stack),
 	m_clock_divider(clock_divider),
 	m_bus_read_cb(*this),
@@ -87,7 +87,7 @@ void xavix_device::device_start()
 		m_mintf = std::make_unique<mi_xavix>(this);
 
 	// bind delegates
-	m_interrupt_vector_callback.resolve();
+	m_interrupt_vector_cb.resolve();
 	m_bus_read_cb.resolve();
 	m_bus_write_cb.resolve();
 
@@ -202,10 +202,10 @@ uint8_t xavix_device::mi_xavix::read_banked(uint32_t adr)
 
 u8 xavix_device::read_interrupt_vector(u16 address)
 {
-	if (!m_interrupt_vector_callback.isnull())
+	if (!m_interrupt_vector_cb.isnull())
 	{
 		// A2 is high for IRQ and low for NMI. The low byte is at the even address.
-		s16 const data = m_interrupt_vector_callback(BIT(address, 2), !BIT(address, 0));
+		s16 const data = m_interrupt_vector_cb(BIT(address, 2), !BIT(address, 0));
 		if (data >= 0)
 			return finish_read(address & 0x7fff, data);
 	}
