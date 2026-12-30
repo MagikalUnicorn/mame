@@ -163,7 +163,7 @@ void xavix_bus_device::device_start()
 	save_item(NAME(m_sample_byte));
 	save_item(NAME(m_cpu_origin));
 	save_item(NAME(m_ram_scan_phase));
-	save_item(NAME(m_tilemap_slots));
+	save_item(NAME(m_tilemap_slot_mask));
 	save_item(STRUCT_MEMBER(m_ram_queue, start));
 	save_item(STRUCT_MEMBER(m_ram_queue, address));
 	save_item(STRUCT_MEMBER(m_ram_queue, length));
@@ -177,10 +177,11 @@ void xavix_bus_device::device_start()
 	save_item(NAME(m_external_phase));
 	save_item(NAME(m_row_clocks));
 	save_item(NAME(m_tile_fetch_mask));
-	save_item(NAME(m_tile_wrap));
+	save_item(NAME(m_tile_wrap_clock));
 	save_item(NAME(m_row_bytes));
 	save_item(NAME(m_wide_map_with_sprites));
 	save_item(NAME(m_external_idle));
+	save_item(NAME(m_cpu_read_clocks));
 	save_item(NAME(m_cpu_wait_clocks));
 	save_item(NAME(m_first_dma_byte));
 	save_item(NAME(m_low_dma_irq_clocks));
@@ -212,7 +213,7 @@ void xavix_bus_device::device_reset()
 	m_sample_sound = false;
 	m_sample_byte = 0;
 	set_cpu_origin(xavix_clock(*this).now(), 0);
-	m_tilemap_slots = 0;
+	m_tilemap_slot_mask = 0;
 	m_ram_queue.fill({});
 	m_ram_head = 0;
 	m_ram_tail = 0;
@@ -224,7 +225,7 @@ void xavix_bus_device::device_reset()
 	m_external_phase = 0;
 	m_row_clocks = 0;
 	m_tile_fetch_mask = 0;
-	m_tile_wrap = false;
+	m_tile_wrap_clock = 0;
 	m_wide_map_with_sprites = false;
 	m_row_bytes = 0;
 	m_cpu_wait_clocks = 0;
@@ -236,6 +237,7 @@ void xavix_bus_device::device_reset()
 	screen_device &screen = m_video->screen();
 	m_line_clocks = xavix_clock(*this).rounded_master_clocks(screen.scan_period());
 	m_external_idle = m_line_clocks;
+	m_cpu_read_clocks = 0;
 	m_scanline_timer->adjust(screen.time_until_pos((screen.vpos() + 1) % screen.height()), 0, screen.scan_period());
 	m_dma->external_release_w(0);
 }
@@ -342,7 +344,7 @@ void xavix_bus_device::set_internal_demand(xavix_video_device::fetch_demand cons
 	constexpr int columns = xavix_video_device::FETCH_COLUMNS;
 	u32 const narrow = fetches.map_reads_8;
 	u32 const wide = fetches.map_reads_16;
-	m_tilemap_slots = fetches.tilemap_slots;
+	m_tilemap_slot_mask = fetches.tilemap_slot_mask;
 	m_tilemap_wait = narrow
 		? (cost(TILE8_WAIT_CLOCKS, narrow, columns) + cost(TILE8_WAIT_CLOCKS, narrow + wide * 2, columns) + 1) / 2
 		: cost(TILE16_WAIT_CLOCKS, wide, columns / 2);
@@ -397,12 +399,16 @@ void xavix_bus_device::set_external_demand(xavix_video_device::fetch_demand cons
 	// Model both strips of a sixteen-pixel tile in the second slot.
 	// Use the combined scanline demand when transfers can overlap.
 	m_tile_fetch_mask = 0;
-	m_tile_wrap = false;
+	m_tile_wrap_clock = 0;
 	if (tiles && !has_headers && !sprites && !sound_clocks && !(fetches.map_reads_8 && fetches.map_reads_16)
 			&& (m_row_clocks <= COLUMN_CLOCKS) && (tiles == u32(std::popcount(fetches.tile_start_mask))))
 	{
 		m_tile_fetch_mask = std::rotr(fetches.tile_start_mask, xavix_video_device::FETCH_MIDPOINT - (fetches.map_reads_16 ? 1 : 0));
-		m_tile_wrap = BIT(fetches.tile_start_mask, 0);
+		// Column zero follows the final tile. Its data can extend
+		// beyond the column boundary on a sixteen-pixel map.
+		if (BIT(fetches.tile_start_mask, 0))
+			m_tile_wrap_clock = BIT(m_tile_fetch_mask, xavix_video_device::FETCH_MIDPOINT - 1)
+					? m_row_clocks + STRIP_SETUP_CLOCKS : xavix_device::CLOCK_DIVIDER;
 	}
 
 	// An isolated read sees the remaining part of the transfer in progress.
@@ -646,20 +652,25 @@ u8 xavix_bus_device::external_wait(u8 access_clocks, u32 idle)
 	{
 		if (m_tile_fetch_mask && !priority)
 		{
-			// CPU reads see the tile transfer about one pixel after the column boundary.
+			// On original XaviX, CPU stalls start about one pixel into the column.
 			u64 const elapsed = cpu_access_clock() - m_grid_start - TILE_DATA_FIRST_CLOCK;
 			if (elapsed >= xavix_video_device::FETCH_COLUMNS * COLUMN_CLOCKS)
 				return 0;
 
-			u32 const slot = elapsed / COLUMN_CLOCKS;
-			u32 const phase = elapsed % COLUMN_CLOCKS;
-			u32 end = BIT(m_tile_fetch_mask, slot) ? m_row_clocks : 0;
+			// Column zero can start after a gap or continue into the next slot.
+			u32 const wrap = u32(elapsed) - (xavix_video_device::FETCH_MIDPOINT - 1) * COLUMN_CLOCKS - m_tile_wrap_clock;
+			u32 phase = BIT(m_tile_fetch_mask, elapsed / COLUMN_CLOCKS) ? elapsed % COLUMN_CLOCKS : COLUMN_CLOCKS;
+			if (m_tile_wrap_clock && (wrap < phase))
+				phase = wrap;
+			if (phase == COLUMN_CLOCKS)
+				return 0;
 
-			// Column zero is also fetched after the last column of the current row.
-			if (m_tile_wrap && (slot + 1 == xavix_video_device::FETCH_MIDPOINT)
-					&& (end || (phase >= xavix_device::CLOCK_DIVIDER)))
-				end = (end ? (end + STRIP_SETUP_CLOCKS) : xavix_device::CLOCK_DIVIDER) + m_row_clocks;
-			return (phase < end) ? std::min(end - phase, clocks * (xavix_device::MAX_READ_STRETCH - 1)) : 0;
+			// A tile requested during the preceding CPU read has to wait
+			// for the data bus. The two turnaround clocks are free.
+			u32 const available = idle + clocks - access_clocks;
+			if ((phase >= available) && (phase - available < m_cpu_read_clocks))
+				phase = available;
+			return (phase < m_row_clocks) ? std::min(m_row_clocks - phase, clocks * (xavix_device::MAX_READ_STRETCH - 1)) : 0;
 		}
 		if (m_wide_map_with_sprites)
 		{
@@ -670,9 +681,9 @@ u8 xavix_bus_device::external_wait(u8 access_clocks, u32 idle)
 				wait = std::min(wait, m_row_clocks << 16);
 				if (idle)
 				{
-					// Estimate how much of the queue remains after the CPU
-					// has left the bus idle, relative to one fetch interval.
-					u32 const remaining = m_row_clocks * COLUMN_CLOCKS / (COLUMN_CLOCKS + idle);
+					// The two strips of a wide tile share a fetch interval.
+					constexpr u32 interval = 2 * COLUMN_CLOCKS;
+					u32 const remaining = m_row_clocks * interval / (interval + idle);
 					wait = std::min(wait, std::max(isolated, remaining << 16));
 				}
 			}
@@ -875,22 +886,21 @@ u64 xavix_bus_device::cpu_access_clock() const
 
 int xavix_bus_device::tilemap_slot(u64 clock, u32 width) const
 {
-	// With one eight-pixel tile plane, the map read precedes the external
-	// pixel fetch by about one pixel. Column zero is also read three clocks
-	// after column 31, before the prefetch for the following row.
+	// Column zero is also read three clocks after the last column,
+	// before the prefetch for the following row.
 	u64 const elapsed = clock - m_grid_start - TILEMAP_FIRST_CLOCK;
 	if (elapsed >= xavix_video_device::FETCH_COLUMNS * COLUMN_CLOCKS)
 		return -1;
 
 	constexpr int midpoint = xavix_video_device::FETCH_MIDPOINT;
 	int const slot = elapsed / COLUMN_CLOCKS;
+	if (!BIT(m_tilemap_slot_mask, slot))
+		return -1;
+
 	u32 const phase = elapsed % COLUMN_CLOCKS;
 	if (phase < width)
-	{
-		int const index = slot < midpoint ? slot : slot + 1;
-		return (index < m_tilemap_slots) ? index : -1;
-	}
-	if ((slot == midpoint - 1) && (phase - xavix_device::CLOCK_DIVIDER < width))
+		return slot < midpoint ? slot : slot + 1;
+	if ((slot == midpoint - 1) && (phase >= xavix_device::CLOCK_DIVIDER) && (phase < xavix_device::CLOCK_DIVIDER + width))
 		return midpoint;
 	return -1;
 }
@@ -900,9 +910,10 @@ u16 xavix_bus_device::idle_ram_address()
 	// A read on a grant waits one clock and sees the same byte as a read
 	// on the next clock. If both fetches coincide, the CPU sees the tile map byte.
 	u64 const now = cpu_access_clock();
-	if (m_tilemap_slots)
+	if (m_tilemap_slot_mask)
 	{
-		int const slot = tilemap_slot(now, 2);
+		// Allow one more clock of readback when a RAM scan coincides with the map fetch.
+		int const slot = tilemap_slot(now, now % RAM_SCAN_CLOCKS == RAM_SCAN_START + 2 ? 3 : 2);
 		if (slot >= 0)
 		{
 			offs_t const address = m_video->tilemap_fetch_address(slot);
@@ -1018,7 +1029,7 @@ u8 xavix_bus_device::cpu_internal_access(bool forced_wait)
 
 	// Overlapping requests share a wait. Account for the average tile
 	// cost even if another client has already taken this slot.
-	if (!m_tilemap_slots)
+	if (!m_tilemap_slot_mask)
 	{
 		m_internal_phase += xavix_device::CLOCK_DIVIDER * m_tilemap_wait;
 		if (m_internal_phase >= m_line_clocks)
@@ -1033,10 +1044,10 @@ u8 xavix_bus_device::cpu_internal_access(bool forced_wait)
 	// A scaled CPU can meet a RAM scan on any subcycle. Retire pending
 	// sprite reads even when the CPU already has to wait.
 	bool const check_scan = (m_cpu->bus_phase() == m_ram_scan_phase) || (m_cpu->clock() != clock() / xavix_device::CLOCK_DIVIDER);
-	if ((m_ram_head != m_ram_tail) || (!wait && (m_tilemap_slots || check_scan)))
+	if ((m_ram_head != m_ram_tail) || (!wait && (m_tilemap_slot_mask || check_scan)))
 	{
 		u64 const now = cpu_access_clock();
-		if ((now % RAM_SCAN_CLOCKS == RAM_SCAN_START) || (m_tilemap_slots && (tilemap_slot(now, 1) >= 0)))
+		if ((now % RAM_SCAN_CLOCKS == RAM_SCAN_START) || (m_tilemap_slot_mask && (tilemap_slot(now, 1) >= 0)))
 			wait = std::max<u8>(1, wait);
 
 		while (m_ram_head != m_ram_tail)
@@ -1078,5 +1089,6 @@ u8 xavix_bus_device::cpu_external_access(u8 access_clocks)
 
 	// The CPU has already counted one internal cycle.
 	m_external_idle = 0;
+	m_cpu_read_clocks = access_clocks;
 	return wait + clocks - xavix_device::CLOCK_DIVIDER;
 }

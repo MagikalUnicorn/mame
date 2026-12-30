@@ -1027,7 +1027,7 @@ auto xavix_video_device::scanline_graphics(int line, Visitor &&visit, sprite_can
 
 offs_t xavix_video_device::tilemap_fetch_address(int slot) const
 {
-	// Only used when one layer fetches a single tile number per column.
+	// Only used for a single tilemap with one byte per tile.
 	int const layer = (m_tilemap_regs[0][TILEMAP_CTRL] & TILEMAP_ENABLE) ? 0 : 1;
 	auto const map = tilemap_layout(layer);
 	auto const fetch = fetch_slot(slot);
@@ -1058,12 +1058,15 @@ auto xavix_video_device::collect_fetches(int line, sprite_candidates *sprites) c
 	{
 		tile.collect_fetches(row, x, sprite, header, result);
 	}, sprites);
-	// Column zero closes the last picture row without a following prefetch.
+	// A single plane reads the map at the end of each tile. A wide
+	// tile uses every second slot. Column zero closes the last picture
+	// row without prefetching the next one.
 	if ((maps.narrow == FETCH_COLUMNS) && !maps.wide)
-	{
-		int const y = line + picture_offset().second;
-		result.tilemap_slots = (y == PICTURE_END_ROW - 1) ? FETCH_MIDPOINT + 1 : FETCH_COLUMNS + 1;
-	}
+		result.tilemap_slot_mask = 0xffffffff;
+	else if (!maps.narrow && (maps.wide == FETCH_COLUMNS / 2))
+		result.tilemap_slot_mask = 0xaaaaaaaa;
+	if (line + picture_offset().second == PICTURE_END_ROW - 1)
+		result.tilemap_slot_mask &= util::make_bitmask<u32>(FETCH_MIDPOINT);
 	result.map_reads_8 = maps.narrow;
 	result.map_reads_16 = maps.wide;
 	return result;

@@ -134,7 +134,7 @@ private:
 	static constexpr u32 RAM_SCAN_START = 16;
 	static constexpr u32 DISPLAY_FETCH_CLOCKS = (xavix_video_device::FETCH_COLUMNS + 1) * COLUMN_CLOCKS;
 	static constexpr u32 TILEMAP_FIRST_CLOCK = COLUMN_CLOCKS - xavix_video_device::PICTURE_PIXEL_CLOCKS;
-	static constexpr u32 TILE_DATA_FIRST_CLOCK = COLUMN_CLOCKS + xavix_video_device::PICTURE_PIXEL_CLOCKS;
+	static constexpr u32 TILE_DATA_FIRST_CLOCK = COLUMN_CLOCKS + xavix_video_device::PICTURE_PIXEL_CLOCKS + 1;
 	static constexpr u32 STRIP_SETUP_CLOCKS = 5;
 	static constexpr u8 LOW_READ_CLOCKS = 4;
 	static constexpr u8 MIN_WAIT_READ_CLOCKS = 6;
@@ -202,7 +202,7 @@ private:
 	u8 m_sample_byte;
 	u64 m_cpu_origin;
 	u8 m_ram_scan_phase;
-	u8 m_tilemap_slots;
+	u32 m_tilemap_slot_mask;
 	// At least 14 clocks between rows, at most one delayed RAM scan
 	// per 168 clocks, plus the four entries in flight at blanking.
 	std::array<ram_read, 256> m_ram_queue;
@@ -216,10 +216,11 @@ private:
 	u32 m_external_phase;
 	u32 m_row_clocks;
 	u32 m_tile_fetch_mask;
-	bool m_tile_wrap;
+	u8 m_tile_wrap_clock;
 	u32 m_row_bytes;
 	bool m_wide_map_with_sprites;
 	u32 m_external_idle;
+	u8 m_cpu_read_clocks;
 	u8 m_cpu_wait_clocks;
 	bool m_first_dma_byte;
 	u8 m_low_dma_irq_clocks;
