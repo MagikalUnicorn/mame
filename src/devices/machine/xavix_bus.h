@@ -117,6 +117,7 @@ public:
 	void sprite_dma_access();
 	void sound_read(offs_t address, u8 data);
 	void update_bus_demand();
+	void update_external_timing();
 	int request_sprite_row(offs_t address, u8 bytes, int start_clock);
 
 protected:
@@ -131,6 +132,7 @@ private:
 	// The first tile grant is 36 clocks into the scan modulo 42 on NTSC.
 	// Only the relative phase is known. Use the earliest matching scan.
 	static constexpr u32 RAM_SCAN_START = 16;
+	static constexpr u32 DISPLAY_FETCH_CLOCKS = (xavix_video_device::FETCH_COLUMNS + 1) * COLUMN_CLOCKS;
 	static constexpr u32 TILEMAP_FIRST_CLOCK = COLUMN_CLOCKS - xavix_video_device::PICTURE_PIXEL_CLOCKS;
 	static constexpr u8 LOW_READ_CLOCKS = 4;
 	static constexpr u8 MIN_WAIT_READ_CLOCKS = 6;
@@ -156,6 +158,8 @@ private:
 
 	static u16 ram_scan_address(u64 clock);
 	void set_bus_demand(xavix_video_device::fetch_demand const &fetches);
+	void set_internal_demand(xavix_video_device::fetch_demand const &fetches);
+	void set_external_demand(xavix_video_device::fetch_demand const &fetches);
 	TIMER_CALLBACK_MEMBER(bus_scanline);
 	bool dma_pending() const;
 	u8 arbitrate_dma(u8 cpu_clocks, u8 phase, bool cpu_first);
@@ -178,8 +182,9 @@ private:
 	u8 m_internal_slot;
 	u8 m_external_slot;
 	u32 m_line_clocks;
-	u32 m_sound_reads;
-	u32 m_line_sound_reads;
+	std::array<u32, 4> m_sound_reads;
+	std::array<u32, 4> m_line_sound_reads;
+	bool m_has_sound_reads;
 	std::array<sound_access, 256> m_sound_queue;
 	u8 m_sound_tail;
 	u8 m_sound_head;
@@ -202,11 +207,14 @@ private:
 	u8 m_ram_head;
 	u8 m_ram_tail;
 	u32 m_tilemap_wait;
-	std::array<u32, 6> m_isolated_wait;
-	std::array<u32, 6> m_sustained_wait;
+	u32 m_isolated_wait;
+	u32 m_display_busy_ratio;
+	u32 m_blanking_busy_ratio;
 	u32 m_internal_phase;
 	u32 m_external_phase;
+	u32 m_row_clocks;
 	u32 m_row_bytes;
+	bool m_wide_map_with_sprites;
 	u32 m_external_idle;
 	u8 m_cpu_wait_clocks;
 	bool m_first_dma_byte;

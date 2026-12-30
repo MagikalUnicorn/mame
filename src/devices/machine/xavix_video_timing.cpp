@@ -128,11 +128,13 @@ void superxavix_video_device::video_timing_regs_w(offs_t offset, u8 data)
 
 void xavix_video_device::reset_video_timing()
 {
+	// Arena comparisons on the fixed raster start at the picture preload.
+	// A soft reset leaves the beam running, so retain its phase in the field.
 	counter_config const config = counter_parameters();
-	m_video_counters = {};
-	m_video_counters.picture_x = config.left;
-	m_video_counters.picture_y = (config.top + (config.vertical_period + 2) / 2 - config.vertical_reference - 1) & 0x01ff;
+	m_video_counters = { 0, u16(2 * (config.vertical_reference + 1)), config.left, config.top };
 	m_video_counter_ticks = xavix_clock(*this).now();
+	u32 const field_clocks = (config.horizontal_period + 1) * (config.vertical_period + 1) / 2;
+	advance_counters(config, m_video_counters, m_video_counter_ticks % field_clocks);
 	schedule_picture_irqs();
 }
 
@@ -151,7 +153,13 @@ void superxavix_video_device::reset_video_timing()
 	put_u16le(&m_video_position_regs[6], picture_defaults.top);
 	m_video_timing = calculate_video_timing();
 	apply_video_timing();
-	xavix_video_device::reset_video_timing();
+
+	// The programmable raster starts at vertical count zero.
+	counter_config const config = counter_parameters();
+	u16 const first_row = (config.top + (config.vertical_period + 2) / 2 - config.vertical_reference - 1) & 0x01ff;
+	m_video_counters = { 0, 0, config.left, first_row };
+	m_video_counter_ticks = xavix_clock(*this).now();
+	schedule_picture_irqs();
 	reset_raster_origin(screen().height() - m_video_timing.vertical_origin);
 }
 

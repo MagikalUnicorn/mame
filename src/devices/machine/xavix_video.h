@@ -60,11 +60,18 @@ public:
 		u8 tilemap_slots;
 		u32 map_reads_8;
 		u32 map_reads_16;
-		u32 header_bytes;
-		u32 tile_bytes;
-		u32 tile_rows;
-		u32 sprite_bytes;
-		u32 sprite_rows;
+
+		// Keep A22 and A23 separate. Either can select the second timing area.
+		struct region
+		{
+			u32 header_bytes;
+			u32 tile_bytes;
+			u32 tile_rows;
+			u32 sprite_bytes;
+			u32 sprite_rows;
+			u32 extra_sprite_strips;
+		};
+		std::array<region, 4> external;
 	};
 
 	xavix_video_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock);
@@ -267,7 +274,7 @@ protected:
 		pixel_layout layout;
 
 		offs_t row_address(int line) const;
-		u32 external_bytes(int line, int x, bool wrap, u64 commands, fetch_addresses &graphics) const;
+		void collect_fetches(int line, int x, bool sprite, inline_header header, fetch_demand &demand) const;
 	};
 
 	struct sprite_data

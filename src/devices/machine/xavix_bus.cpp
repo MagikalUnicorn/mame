@@ -141,6 +141,7 @@ void xavix_bus_device::device_start()
 	save_item(NAME(m_external_slot));
 	save_item(NAME(m_line_clocks));
 	save_item(NAME(m_sound_reads));
+	save_item(NAME(m_has_sound_reads));
 	save_item(NAME(m_line_sound_reads));
 	save_item(STRUCT_MEMBER(m_sound_queue, clock));
 	save_item(STRUCT_MEMBER(m_sound_queue, length));
@@ -170,10 +171,13 @@ void xavix_bus_device::device_start()
 	save_item(NAME(m_ram_tail));
 	save_item(NAME(m_tilemap_wait));
 	save_item(NAME(m_isolated_wait));
-	save_item(NAME(m_sustained_wait));
+	save_item(NAME(m_display_busy_ratio));
+	save_item(NAME(m_blanking_busy_ratio));
 	save_item(NAME(m_internal_phase));
 	save_item(NAME(m_external_phase));
+	save_item(NAME(m_row_clocks));
 	save_item(NAME(m_row_bytes));
+	save_item(NAME(m_wide_map_with_sprites));
 	save_item(NAME(m_external_idle));
 	save_item(NAME(m_cpu_wait_clocks));
 	save_item(NAME(m_first_dma_byte));
@@ -189,8 +193,9 @@ void xavix_bus_device::device_reset()
 
 	m_internal_slot = 0;
 	m_external_slot = 0;
-	m_sound_reads = 0;
-	m_line_sound_reads = 0;
+	m_sound_reads.fill(0);
+	m_line_sound_reads.fill(0);
+	m_has_sound_reads = false;
 	m_sound_queue.fill({});
 	m_sound_tail = 0;
 	m_sound_head = 0;
@@ -210,10 +215,13 @@ void xavix_bus_device::device_reset()
 	m_ram_head = 0;
 	m_ram_tail = 0;
 	m_tilemap_wait = 0;
-	m_isolated_wait.fill(0);
-	m_sustained_wait.fill(0);
+	m_isolated_wait = 0;
+	m_display_busy_ratio = 0;
+	m_blanking_busy_ratio = 0;
 	m_internal_phase = 0;
 	m_external_phase = 0;
+	m_row_clocks = 0;
+	m_wide_map_with_sprites = false;
 	m_row_bytes = 0;
 	m_cpu_wait_clocks = 0;
 	m_first_dma_byte = false;
@@ -244,14 +252,14 @@ void xavix_bus_device::sound_read(offs_t address, u8 data)
 	++m_sound_tail;
 	if (m_sound_head == m_sound_tail)
 		++m_sound_head;
-	++m_sound_reads;
+	++m_sound_reads[BIT(address, 22, 2)];
 }
 
 TIMER_CALLBACK_MEMBER(xavix_bus_device::bus_scanline)
 {
 	// Use the last line's sample and envelope reads, including muted voices.
 	m_sound->synchronize();
-	m_line_sound_reads = std::exchange(m_sound_reads, 0);
+	m_line_sound_reads = std::exchange(m_sound_reads, {});
 	u64 const start = xavix_clock(*this).now();
 	// The sprite scanner and periodic RAM reads share the master clock.
 	// Rounding each scanline timestamp can move them a clock apart.
@@ -308,6 +316,15 @@ void xavix_bus_device::update_bus_demand()
 
 void xavix_bus_device::set_bus_demand(xavix_video_device::fetch_demand const &fetches)
 {
+	set_internal_demand(fetches);
+	set_external_demand(fetches);
+	m_graphics_fetches = xavix_video_device::fetch_slot(m_column).next_row ? m_video->scanline_fetches(1).graphics : fetches.graphics;
+	m_graphics_address = 0;
+	m_graphics_commands = 0;
+}
+
+void xavix_bus_device::set_internal_demand(xavix_video_device::fetch_demand const &fetches)
+{
 	// Interpolate for rows with only some attribute bytes fetched.
 	auto const cost = [] (auto const &table, u32 reads, u32 columns) -> u32
 	{
@@ -325,43 +342,93 @@ void xavix_bus_device::set_bus_demand(xavix_video_device::fetch_demand const &fe
 	m_tilemap_wait = narrow
 		? (cost(TILE8_WAIT_CLOCKS, narrow, columns) + cost(TILE8_WAIT_CLOCKS, narrow + wide * 2, columns) + 1) / 2
 		: cost(TILE16_WAIT_CLOCKS, wide, columns / 2);
-	m_graphics_fetches = xavix_video_device::fetch_slot(m_column).next_row ? m_video->scanline_fetches(1).graphics : fetches.graphics;
-	m_graphics_address = 0;
-	m_graphics_commands = 0;
+}
 
-	// Single-byte sprite rows cost about three single-byte tiles. Only the
-	// first request in a burst can overlap the CPU turnaround.
-	u32 const first = m_line_sound_reads + fetches.header_bytes + fetches.tile_rows + 3 * fetches.sprite_rows;
-	u32 const extra_tile_bytes = fetches.tile_bytes - fetches.tile_rows;
-	u32 const extra_sprite_bytes = fetches.sprite_bytes - fetches.sprite_rows;
-	u32 const reads = first + extra_tile_bytes + extra_sprite_bytes;
+void xavix_bus_device::update_external_timing()
+{
+	// A timing change does not restart the current display burst.
+	if (m_row_bytes || m_has_sound_reads)
+		set_external_demand(m_video->scanline_fetches());
+}
 
-	// Average bytes requested per row, keeping the wider of the two engines.
-	m_row_bytes = std::max({ fetches.tile_bytes / std::max(1U, fetches.tile_rows),
-			fetches.sprite_bytes / std::max(1U, fetches.sprite_rows), fetches.header_bytes ? 1U : 0U });
-
-	// Cache the delays at lengths 3..8 in 16.16 clocks.
-	for (u32 length = 3; length <= 8; ++length)
+void xavix_bus_device::set_external_demand(xavix_video_device::fetch_demand const &fetches)
+{
+	// A cartridge can run code from one area while displaying graphics
+	// from the other. Charge the fetches at their own programmed rate.
+	u32 first = 0, occupied = 0, residual = 0, sound_clocks = 0;
+	u32 tiles = 0, tile_bytes = 0, tile_clocks = 0;
+	u32 sprites = 0, sprite_bytes = 0, sprite_clocks = 0;
+	u32 extra_sprite_clocks = 0, strip_clocks = 0;
+	m_row_bytes = 0;
+	for (u32 i = 0; i < fetches.external.size(); ++i)
 	{
-		u32 const occupied = std::min(m_line_clocks, reads * length);
-		// An isolated read waits half a transfer on average when the bus is occupied.
-		m_isolated_wait[length - 3] = (occupied * (length + 1) << 15) / m_line_clocks;
+		auto const &region = fetches.external[i];
+		// A single-byte sprite row costs about three single-byte tile reads.
+		u32 const singles = m_line_sound_reads[i] + region.header_bytes;
+		u32 const reads = singles + region.tile_bytes + region.sprite_bytes + 2 * region.sprite_rows;
+		if (!reads)
+			continue;
 
-		u32 const queued = 2 * first * occupied / m_line_clocks;
-		u32 busy = first * (length - 2) + queued + extra_tile_bytes * length;
-		if (extra_sprite_bytes && (busy < m_line_clocks))
-		{
-			// Wide sprite rows have about four times the effect of tile
-			// bursts at low load. Estimate their share of the remaining
-			// bandwidth as requests overlap at higher load.
-			u32 const free = m_line_clocks - busy;
-			busy += 4 * extra_sprite_bytes * length * free / (free + 4 * fetches.sprite_bytes * length);
-		}
-		// The heaviest measured load leaves about one twelfth of the CPU
-		// throughput. Bound unmeasured loads at that point.
-		u32 const limit = xavix_device::MAX_READ_STRETCH;
-		busy = std::min(busy, m_line_clocks * (limit - 1) / limit);
-		m_sustained_wait[length - 3] = xavix_bus_timing::clocks_with_turnaround(length) * ((busy << 16) / (m_line_clocks - busy));
+		u32 const length = m_external_access_clocks_cb((i << 22) | 0x8000);
+		u32 const clocks = length * reads;
+		sound_clocks += length * m_line_sound_reads[i];
+		occupied += clocks;
+		residual += clocks * (length + 1);
+		first += singles + region.tile_rows + 3 * region.sprite_rows;
+		tiles += region.tile_rows;
+		sprites += region.sprite_rows;
+		tile_clocks += length * region.tile_bytes;
+		sprite_clocks += length * region.sprite_bytes;
+		extra_sprite_clocks += length * (region.sprite_bytes - region.sprite_rows);
+		strip_clocks += length * region.extra_sprite_strips;
+		tile_bytes += region.tile_bytes;
+		sprite_bytes += region.sprite_bytes;
+		if (region.header_bytes)
+			m_row_bytes = 1;
+	}
+	m_row_bytes = std::max({ m_row_bytes, tile_bytes / std::max(1U, tiles), sprite_bytes / std::max(1U, sprites) });
+	m_row_clocks = std::max(tile_clocks / std::max(1U, tiles), sprite_clocks / std::max(1U, sprites));
+
+	// An isolated read sees the remaining part of the transfer in progress.
+	m_isolated_wait = (u64(residual) << 15) / std::max(occupied, m_line_clocks);
+	u32 const queued = 2 * first * std::min(occupied, m_line_clocks) / m_line_clocks;
+	u32 busy = occupied - extra_sprite_clocks;
+	busy = busy - std::min(busy, 2 * first) + queued;
+	if (extra_sprite_clocks && (busy < m_line_clocks))
+	{
+		// At low load each additional sprite byte delays the CPU about
+		// four times as much as a tile byte. Overlap limits this at high load.
+		u32 const free = m_line_clocks - busy;
+		busy += 4 * extra_sprite_clocks * free / (free + 4 * sprite_clocks);
+	}
+
+	// Cache the ratio of occupied to free clocks in 16.16 format. Bound
+	// unmeasured loads at the largest observed CPU read stretch.
+	auto const busy_ratio = [] (u32 clocks, u32 period)
+	{
+		constexpr u32 limit = xavix_device::MAX_READ_STRETCH;
+		clocks = std::min(clocks, period * (limit - 1) / limit);
+		return (clocks << 16) / (period - clocks);
+	};
+
+	// With a sixteen-pixel map and sprites, measured CPU stalls cluster
+	// in the visible columns and the initial prefetch. Estimate two more
+	// setup reads per additional sprite strip. Sound runs throughout.
+	m_has_sound_reads = sound_clocks != 0;
+	m_wide_map_with_sprites = fetches.map_reads_16 && sprites;
+	if (m_wide_map_with_sprites)
+	{
+		busy += 2 * strip_clocks;
+		busy -= std::min(busy, sound_clocks * (m_line_clocks - DISPLAY_FETCH_CLOCKS) / m_line_clocks);
+		m_display_busy_ratio = busy_ratio(busy, DISPLAY_FETCH_CLOCKS);
+		// In blanking, allow for sound and up to half an outstanding transfer.
+		u32 const sound = sound_clocks ? busy_ratio(sound_clocks, m_line_clocks) : 0;
+		m_blanking_busy_ratio = std::max(sound, std::min(m_display_busy_ratio, 1U << 15));
+	}
+	else
+	{
+		m_display_busy_ratio = busy_ratio(busy, m_line_clocks);
+		m_blanking_busy_ratio = m_display_busy_ratio;
 	}
 }
 
@@ -442,7 +509,7 @@ u32 xavix_bus_device::service_external_requests(u64 now, std::optional<u8> dma_a
 
 		// Service older requests first. Once the bus is busy, sound can
 		// contend with a queued graphics read. DMA joins at its issue time.
-		u64 const sound = m_line_sound_reads && (m_sound_head != m_sound_tail) ? m_sound_queue[m_sound_head].clock : ~u64(0);
+		u64 const sound = m_has_sound_reads && (m_sound_head != m_sound_tail) ? m_sound_queue[m_sound_head].clock : ~u64(0);
 		u64 const next = std::min(graphics, sound);
 		if (!dma_access && std::max(next, m_bus_free) >= now)
 			return 0;
@@ -556,20 +623,36 @@ u8 xavix_bus_device::external_wait(u8 access_clocks, u32 idle)
 	// A multi-byte row can keep the bus occupied across intervening RAM accesses.
 	// Estimate the queued time from the line load. The observed priority extremes
 	// favour the CPU (3) or the display (1) when both request the bus.
-	u32 const isolated = m_isolated_wait[access_clocks - 3];
-	u32 wait = (!idle || m_row_bytes > 1) ? m_sustained_wait[access_clocks - 3] : isolated;
+	u32 const isolated = m_isolated_wait;
+	u32 const clocks = xavix_bus_timing::clocks_with_turnaround(access_clocks);
+	u32 wait = clocks * m_display_busy_ratio;
 	if (m_row_bytes > 1)
 	{
-		// Estimate how much of the queue can drain between spaced CPU
-		// reads. A new column can request another row every eight pixels.
-		u32 const clocks = xavix_bus_timing::clocks_with_turnaround(access_clocks);
-		u32 const elapsed = m_row_bytes * access_clocks + clocks + idle;
-		if (idle && elapsed < COLUMN_CLOCKS)
-			wait = std::min(wait, isolated + ((COLUMN_CLOCKS - elapsed) << 16));
+		if (m_wide_map_with_sprites)
+		{
+			// Successive strips can keep the queue full across RAM accesses.
+			// Approximate the delay by at most one row, even on crowded lines.
+			if ((cpu_access_clock() - m_grid_start) < DISPLAY_FETCH_CLOCKS)
+				wait = std::min(wait, m_row_clocks << 16);
+			else
+				wait = clocks * m_blanking_busy_ratio;
+		}
+		else if (idle)
+		{
+			// Estimate how much of the queue can drain before the next column.
+			u32 const elapsed = m_row_clocks + clocks + idle;
+			if (elapsed < COLUMN_CLOCKS)
+				wait = std::min(wait, isolated + ((COLUMN_CLOCKS - elapsed) << 16));
+		}
+
 		if (priority == CPU_PRIORITY)
 			wait = std::min(wait, idle ? isolated : 2 * isolated);
 		else if (priority == VIDEO_PRIORITY)
 			wait = std::min(wait + 2 * isolated, (clocks * (xavix_device::MAX_READ_STRETCH - 1)) << 16);
+	}
+	else if (idle)
+	{
+		wait = isolated;
 	}
 
 	m_external_phase += wait;
@@ -616,9 +699,9 @@ u32 xavix_bus_device::dma_read_clocks(offs_t source, bool start)
 
 	// A single tile byte fits in the turnaround between DMA reads.
 	// A low source samples the bus without driving an address.
-	if (m_row_bytes > (clocks ? 1 : 0) || m_line_sound_reads)
+	if (m_row_bytes > (clocks ? 1 : 0) || m_has_sound_reads)
 	{
-		if (m_line_sound_reads)
+		if (m_has_sound_reads)
 			m_sound->synchronize();
 		read += service_external_requests(xavix_clock(*this).now(), access, start ? launch : 0);
 	}

@@ -903,38 +903,75 @@ offs_t xavix_video_device::tile_data::row_address(int line) const
 	return (address & 0x07000000) | ((address + source_line * width * bpp / 8) & 0x00ffffff);
 }
 
-u32 xavix_video_device::tile_data::external_bytes(int line, int x, bool wrap, u64 commands, fetch_addresses &graphics) const
+void xavix_video_device::tile_data::collect_fetches(int line, int x, bool sprite, inline_header header, fetch_demand &demand) const
 {
-	// High banks are external throughout, low banks only from $8000.
-	offs_t const start = row_address(line);
-	u32 bytes = 0;
-	for (int i = 0; i < width; i += FETCH_WIDTH)
+	// The command mask counts backwards from the pixel data. Skipped and
+	// internal bytes have clear bits, even in headers spanning two areas.
+	if (header.commands)
 	{
-		int const pixel = x + i;
-		offs_t const first = start + i * bpp / 8;
-		offs_t first_external = 0;
-		offs_t last_external = 0;
-		for (int j = 0; j < bpp; ++j)
-		{
-			if (xavix_bus_timing::external_access(first + j))
-			{
-				++bytes;
-				if (!first_external)
-					first_external = first + j;
-				last_external = first + j;
-			}
-		}
+		u32 const tail = address & 0x3fffff;
+		u32 const preceding = (tail < header.bytes) ? std::popcount(header.commands >> tail) : 0;
+		if (preceding)
+			demand.external[BIT(address - header.bytes, 22, 2)].header_bytes += preceding;
+		demand.external[BIT(address, 22, 2)].header_bytes += std::popcount(header.commands) - preceding;
+	}
 
-		// Track one strip per column. An inline header precedes just
-		// the first strip, and can itself cross into internal memory.
-		u64 const header = i ? 0 : commands;
-		if ((first_external || header) && (wrap || ((pixel > -FETCH_WIDTH) && (pixel < TILEMAP_WRAP_WIDTH))))
+	// Even the longest row can cross only one 32 KiB boundary. Clip out
+	// internal RAM before charging the external transfer to its timing area.
+	offs_t const start = row_address(line);
+	offs_t const boundary = (start | 0x7fff) + 1;
+	offs_t const first = xavix_bus_timing::external_access(start) ? start : boundary;
+	offs_t end = start + width * bpp / 8;
+	if ((end > boundary) && !xavix_bus_timing::external_access(boundary))
+		end = boundary;
+
+	if (first < end)
+	{
+		u32 bytes = end - first;
+		if ((first < boundary) && (end > boundary))
 		{
-			int const column = wrap ? tilemap_geometry::fetch_column(pixel) : std::max(0, pixel) / FETCH_WIDTH;
-			graphics[column] = { first_external, last_external, address, header };
+			auto &next = demand.external[BIT(boundary, 22, 2)];
+			(sprite ? next.sprite_bytes : next.tile_bytes) += end - boundary;
+			bytes = boundary - first;
+		}
+		auto &region = demand.external[BIT(first, 22, 2)];
+		if (sprite)
+		{
+			region.sprite_bytes += bytes;
+			++region.sprite_rows;
+		}
+		else
+		{
+			region.tile_bytes += bytes;
+			++region.tile_rows;
 		}
 	}
-	return bytes;
+	else if (!header.commands)
+	{
+		return;
+	}
+
+	// DMA and undriven bus reads can observe individual eight-pixel strips.
+	for (int i = 0; i < width; i += FETCH_WIDTH)
+	{
+		offs_t const base = start + i * bpp / 8;
+		offs_t const low = std::max(first, base);
+		offs_t const high = std::min(end, base + bpp);
+		u64 const commands = i ? 0 : header.commands;
+		if ((low >= high) && !commands)
+			continue;
+
+		int const pixel = x + i;
+		if (sprite)
+		{
+			if (low > first)
+				++demand.external[BIT(low, 22, 2)].extra_sprite_strips;
+			if ((pixel <= -FETCH_WIDTH) || (pixel >= TILEMAP_WRAP_WIDTH))
+				continue;
+		}
+		int const column = sprite ? std::max(0, pixel) / FETCH_WIDTH : tilemap_geometry::fetch_column(pixel);
+		demand.graphics[column] = { low < high ? low : 0, low < high ? high - 1 : 0, address, commands };
+	}
 }
 
 template <typename Visitor>
@@ -1018,20 +1055,7 @@ auto xavix_video_device::collect_fetches(int line, sprite_candidates *sprites) c
 	fetch_demand result{};
 	auto const maps = scanline_graphics(line, [&result] (tile_data const &tile, int x, int row, bool sprite, inline_header header)
 	{
-		result.header_bytes += std::popcount(header.commands);
-		u32 const bytes = tile.external_bytes(row, x, !sprite, header.commands, result.graphics);
-		if (!bytes)
-			return;
-		if (sprite)
-		{
-			result.sprite_bytes += bytes;
-			++result.sprite_rows;
-		}
-		else
-		{
-			result.tile_bytes += bytes;
-			++result.tile_rows;
-		}
+		tile.collect_fetches(row, x, sprite, header, result);
 	}, sprites);
 	// Column zero closes the last picture row without a following prefetch.
 	if ((maps.narrow == FETCH_COLUMNS) && !maps.wide)
