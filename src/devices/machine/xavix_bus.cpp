@@ -176,6 +176,8 @@ void xavix_bus_device::device_start()
 	save_item(NAME(m_internal_phase));
 	save_item(NAME(m_external_phase));
 	save_item(NAME(m_row_clocks));
+	save_item(NAME(m_tile_fetch_mask));
+	save_item(NAME(m_tile_wrap));
 	save_item(NAME(m_row_bytes));
 	save_item(NAME(m_wide_map_with_sprites));
 	save_item(NAME(m_external_idle));
@@ -221,6 +223,8 @@ void xavix_bus_device::device_reset()
 	m_internal_phase = 0;
 	m_external_phase = 0;
 	m_row_clocks = 0;
+	m_tile_fetch_mask = 0;
+	m_tile_wrap = false;
 	m_wide_map_with_sprites = false;
 	m_row_bytes = 0;
 	m_cpu_wait_clocks = 0;
@@ -356,10 +360,10 @@ void xavix_bus_device::set_external_demand(xavix_video_device::fetch_demand cons
 	// A cartridge can run code from one area while displaying graphics
 	// from the other. Charge the fetches at their own programmed rate.
 	u32 first = 0, occupied = 0, residual = 0, sound_clocks = 0;
+	bool has_headers = false;
 	u32 tiles = 0, tile_bytes = 0, tile_clocks = 0;
 	u32 sprites = 0, sprite_bytes = 0, sprite_clocks = 0;
 	u32 extra_sprite_clocks = 0, strip_clocks = 0;
-	m_row_bytes = 0;
 	for (u32 i = 0; i < fetches.external.size(); ++i)
 	{
 		auto const &region = fetches.external[i];
@@ -384,10 +388,22 @@ void xavix_bus_device::set_external_demand(xavix_video_device::fetch_demand cons
 		tile_bytes += region.tile_bytes;
 		sprite_bytes += region.sprite_bytes;
 		if (region.header_bytes)
-			m_row_bytes = 1;
+			has_headers = true;
 	}
-	m_row_bytes = std::max({ m_row_bytes, tile_bytes / std::max(1U, tiles), sprite_bytes / std::max(1U, sprites) });
+	m_row_bytes = std::max({ has_headers ? 1U : 0U, tile_bytes / std::max(1U, tiles), sprite_bytes / std::max(1U, sprites) });
 	m_row_clocks = std::max(tile_clocks / std::max(1U, tiles), sprite_clocks / std::max(1U, sprites));
+
+	// With only tiles on the bus, the wait depends on the fetch column.
+	// Model both strips of a sixteen-pixel tile in the second slot.
+	// Use the combined scanline demand when transfers can overlap.
+	m_tile_fetch_mask = 0;
+	m_tile_wrap = false;
+	if (tiles && !has_headers && !sprites && !sound_clocks && !(fetches.map_reads_8 && fetches.map_reads_16)
+			&& (m_row_clocks <= COLUMN_CLOCKS) && (tiles == u32(std::popcount(fetches.tile_start_mask))))
+	{
+		m_tile_fetch_mask = std::rotr(fetches.tile_start_mask, xavix_video_device::FETCH_MIDPOINT - (fetches.map_reads_16 ? 1 : 0));
+		m_tile_wrap = BIT(fetches.tile_start_mask, 0);
+	}
 
 	// An isolated read sees the remaining part of the transfer in progress.
 	m_isolated_wait = (u64(residual) << 15) / std::max(occupied, m_line_clocks);
@@ -583,7 +599,7 @@ u32 xavix_bus_device::service_external_requests(u64 now, std::optional<u8> dma_a
 				if (m_sample_address == last)
 				{
 					// Inline commands already account for strip setup.
-					m_graphics_ready = m_bus_free + (m_graphics_fetches[index].commands ? 0 : 5);
+					m_graphics_ready = m_bus_free + (m_graphics_fetches[index].commands ? 0 : STRIP_SETUP_CLOCKS);
 					advance_column();
 				}
 			}
@@ -628,14 +644,42 @@ u8 xavix_bus_device::external_wait(u8 access_clocks, u32 idle)
 	u32 wait = clocks * m_display_busy_ratio;
 	if (m_row_bytes > 1)
 	{
+		if (m_tile_fetch_mask && !priority)
+		{
+			// CPU reads see the tile transfer about one pixel after the column boundary.
+			u64 const elapsed = cpu_access_clock() - m_grid_start - TILE_DATA_FIRST_CLOCK;
+			if (elapsed >= xavix_video_device::FETCH_COLUMNS * COLUMN_CLOCKS)
+				return 0;
+
+			u32 const slot = elapsed / COLUMN_CLOCKS;
+			u32 const phase = elapsed % COLUMN_CLOCKS;
+			u32 end = BIT(m_tile_fetch_mask, slot) ? m_row_clocks : 0;
+
+			// Column zero is also fetched after the last column of the current row.
+			if (m_tile_wrap && (slot + 1 == xavix_video_device::FETCH_MIDPOINT)
+					&& (end || (phase >= xavix_device::CLOCK_DIVIDER)))
+				end = (end ? (end + STRIP_SETUP_CLOCKS) : xavix_device::CLOCK_DIVIDER) + m_row_clocks;
+			return (phase < end) ? std::min(end - phase, clocks * (xavix_device::MAX_READ_STRETCH - 1)) : 0;
+		}
 		if (m_wide_map_with_sprites)
 		{
 			// Successive strips can keep the queue full across RAM accesses.
 			// Approximate the delay by at most one row, even on crowded lines.
 			if ((cpu_access_clock() - m_grid_start) < DISPLAY_FETCH_CLOCKS)
+			{
 				wait = std::min(wait, m_row_clocks << 16);
+				if (idle)
+				{
+					// Estimate how much of the queue remains after the CPU
+					// has left the bus idle, relative to one fetch interval.
+					u32 const remaining = m_row_clocks * COLUMN_CLOCKS / (COLUMN_CLOCKS + idle);
+					wait = std::min(wait, std::max(isolated, remaining << 16));
+				}
+			}
 			else
+			{
 				wait = clocks * m_blanking_busy_ratio;
+			}
 		}
 		else if (idle)
 		{

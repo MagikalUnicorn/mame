@@ -944,6 +944,7 @@ void xavix_video_device::tile_data::collect_fetches(int line, int x, bool sprite
 		{
 			region.tile_bytes += bytes;
 			++region.tile_rows;
+			demand.tile_start_mask |= u32(1) << tilemap_geometry::fetch_column(x);
 		}
 	}
 	else if (!header.commands)

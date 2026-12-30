@@ -57,6 +57,7 @@ public:
 	struct fetch_demand
 	{
 		fetch_addresses graphics;
+		u32 tile_start_mask;
 		u8 tilemap_slots;
 		u32 map_reads_8;
 		u32 map_reads_16;

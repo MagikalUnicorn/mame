@@ -134,6 +134,8 @@ private:
 	static constexpr u32 RAM_SCAN_START = 16;
 	static constexpr u32 DISPLAY_FETCH_CLOCKS = (xavix_video_device::FETCH_COLUMNS + 1) * COLUMN_CLOCKS;
 	static constexpr u32 TILEMAP_FIRST_CLOCK = COLUMN_CLOCKS - xavix_video_device::PICTURE_PIXEL_CLOCKS;
+	static constexpr u32 TILE_DATA_FIRST_CLOCK = COLUMN_CLOCKS + xavix_video_device::PICTURE_PIXEL_CLOCKS;
+	static constexpr u32 STRIP_SETUP_CLOCKS = 5;
 	static constexpr u8 LOW_READ_CLOCKS = 4;
 	static constexpr u8 MIN_WAIT_READ_CLOCKS = 6;
 
@@ -213,6 +215,8 @@ private:
 	u32 m_internal_phase;
 	u32 m_external_phase;
 	u32 m_row_clocks;
+	u32 m_tile_fetch_mask;
+	bool m_tile_wrap;
 	u32 m_row_bytes;
 	bool m_wide_map_with_sprites;
 	u32 m_external_idle;
