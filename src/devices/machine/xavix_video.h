@@ -11,6 +11,7 @@
 
 #include <array>
 #include <memory>
+#include <optional>
 #include <utility>
 
 class xavix_video_device : public device_t, public device_video_interface, public device_gfx_interface
@@ -56,6 +57,7 @@ public:
 	struct fetch_demand
 	{
 		fetch_addresses graphics;
+		u8 map_slots;
 		u32 map_reads_8;
 		u32 map_reads_16;
 		u32 header_bytes;
@@ -70,7 +72,8 @@ public:
 	void set_video_standard(video_standard standard) { m_video_standard = standard; }
 	template <typename T> void set_gfx_region(T &&tag) { m_gfx_region.set_tag(std::forward<T>(tag)); }
 	template <typename... T> void set_video_read_callback(T &&... args) { m_video_read_cb.set(std::forward<T>(args)...); }
-	template <typename... T> void set_tilemap_enable_callback(T &&... args) { m_tilemap_enable_cb.set(std::forward<T>(args)...); }
+	template <typename... T> void set_sprite_row_callback(T &&... args) { m_sprite_row_cb.set(std::forward<T>(args)...); }
+	template <typename... T> void set_tilemap_demand_callback(T &&... args) { m_tilemap_demand_cb.set(std::forward<T>(args)...); }
 	auto irq_callback() { return m_irq_cb.bind(); }
 	auto nmi_callback() { return m_nmi_cb.bind(); }
 	auto vblank_callback() { return m_vblank_cb.bind(); }
@@ -81,6 +84,7 @@ public:
 	virtual u32 screen_update(screen_device &screen, bitmap_rgb32 &bitmap, const rectangle &cliprect);
 	void observe_bus_read(u16 address, u8 data);
 	u8 read_low_bus_bypass(u32 address);
+	fetch_demand begin_scanline(u32 line_clocks);
 	fetch_demand scanline_fetches(int ahead = 0) const;
 	int fetch_origin() const { return -counter_offset().first * PICTURE_PIXEL_CLOCKS; }
 	int sprite_dma_active() const { return (m_sprite_dma_ctrl & SPRITE_DMA_RUN) != 0; }
@@ -223,6 +227,22 @@ protected:
 		int pixel_width;
 	};
 
+	struct sprite_candidate
+	{
+		static constexpr offs_t INACTIVE = ~offs_t(0);
+		offs_t address[2];
+		u8 index;
+		s16 left;
+		u8 width;
+		u8 bytes;
+	};
+
+	struct sprite_candidates
+	{
+		std::array<sprite_candidate, SPRITE_COUNT> entries;
+		int count = 0;
+	};
+
 	struct tilemap_reads
 	{
 		u32 narrow = 0;
@@ -302,8 +322,9 @@ protected:
 	u32 graphics_address(graphics_source source, u8 mode, u32 entry, u32 tile_bytes) const;
 	// Y is stored in one's-complement form.
 	int sprite_centre_y(int i) const { return s8(m_spriteram[SPRITE_Y + i] ^ 0xff) + 129; }
+	bool sprite_in_range(int i, int y, bool lookahead) const;
 	sprite_data decode_sprite(int i) const;
-	template <typename Visitor> tilemap_reads scanline_graphics(int line, Visitor &&visit) const;
+	template <typename Visitor> tilemap_reads scanline_graphics(int line, Visitor &&visit, sprite_candidates *sprites = nullptr) const;
 	void decode_graphics(memory_region *extra_region = nullptr) ATTR_COLD;
 	virtual void mix_bitmap_layer(screen_device &screen, const rectangle &cliprect) { }
 	virtual u8 video_status_r();
@@ -328,7 +349,8 @@ protected:
 	virtual void schedule_picture_irqs();
 
 	device_delegate<u8 (u32)> m_video_read_cb;
-	device_delegate<void ()> m_tilemap_enable_cb;
+	device_delegate<int (offs_t, u8, int)> m_sprite_row_cb;
+	device_delegate<void ()> m_tilemap_demand_cb;
 	devcb_write_line m_irq_cb;
 	devcb_write_line m_nmi_cb;
 	devcb_write_line m_vblank_cb;
@@ -386,6 +408,18 @@ private:
 	static constexpr std::array<u8, TILEMAP_REGISTER_COUNT> TILEMAP_REGISTER_MASK =
 			{ 0x7f, 0x7f, 0x7f, 0xfe, 0xff, 0xff, 0xff, 0x9f };
 	static const std::array<std::array<double, 2>, 48> HUE_IQ;
+
+	static constexpr int SPRITE_WINDOW = 128;
+	static constexpr int SPRITE_STRIP_QUARTER_CLOCKS = 59; // 14.75 clocks per eight pixels
+	static constexpr int SPRITE_PIXEL_EIGHTH_CLOCKS = 15;
+	static constexpr int SPRITE_LEAD_CLOCKS = 14;
+
+	struct sprite_scan
+	{
+		std::array<u8, SPRITE_COUNT> index;
+		std::array<s16, SPRITE_COUNT> launch; // quarter clocks from the left edge
+		u16 count;
+	};
 
 	struct tilemap_geometry
 	{
@@ -453,9 +487,15 @@ private:
 	void draw_tilemaps(const rectangle &cliprect);
 	inline_header decode_inline_header(tile_data &tile) const;
 	inline_header decode_sprite_header(tile_data &tile) const;
+	fetch_demand collect_fetches(int line, sprite_candidates *sprites) const;
+	void scan_sprites(int line, u32 line_clocks, sprite_candidates const &sprites);
+	void record_sprite_fetch(int line, u8 index, int quarter_clocks);
 	void draw_sprites(const rectangle &cliprect);
-	void draw_tile_line(const rectangle &cliprect, const tile_data &tile, int xpos, int ypos, int line, int xoffset, tilemap_pair const *ties = nullptr);
+	void draw_tile_line(const rectangle &cliprect, const tile_data &tile, int xpos, int ypos, int line, int xoffset,
+			tilemap_pair const *ties = nullptr, std::optional<int> launch = std::nullopt);
 
+	u8 m_sprite_cursor;
+	std::unique_ptr<sprite_scan[]> m_sprite_scan;
 	required_memory_region m_gfx_region;
 	std::array<u8, 2> m_tilemap_bank;
 	u8 m_bus_data;

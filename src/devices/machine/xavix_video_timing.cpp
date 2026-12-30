@@ -671,8 +671,16 @@ void xavix_video_device::schedule_raster_irq(raster_irq_reason)
 	auto const [xoffset, yoffset] = counter_offset();
 	int const row = m_raster_irq_y[0] - yoffset;
 	// Off-field comparisons must not wrap to row zero and render the next field during sprite DMA.
-	m_raster_irq_timer->adjust((row >= 0 && row < screen().height())
-			? screen().time_until_pos(row, m_raster_irq_x[0] - xoffset) : attotime::never, m_raster_irq_y[0]);
+	attotime delay = attotime::never;
+	if ((row >= 0) && (row < screen().height()))
+	{
+		// The line ends in a partial pixel. The comparator still advances
+		// in whole eight-clock steps across the picture.
+		delay = screen().time_until_pos(row) + clocks_to_attotime((m_raster_irq_x[0] - xoffset) * PICTURE_PIXEL_CLOCKS);
+		if (delay > screen().frame_period())
+			delay -= screen().frame_period();
+	}
+	m_raster_irq_timer->adjust(delay, m_raster_irq_y[0]);
 }
 
 void xavix_video_device::raster_irq_x_w(u8 data)

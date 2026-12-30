@@ -109,10 +109,10 @@ void xavix_bus_device_base::external_arbiter_ctrl_w(u8 data)
 
 xavix_bus_device::xavix_bus_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock)
 	: xavix_bus_device_base(mconfig, XAVIX_BUS, tag, owner, clock, 0x03)
+	, m_cpu(*this, finder_base::DUMMY_TAG)
 	, m_video(*this, finder_base::DUMMY_TAG)
 	, m_sound(*this, finder_base::DUMMY_TAG)
 	, m_dma(*this, finder_base::DUMMY_TAG)
-	, m_cpu_phase_cb(*this, 0)
 	, m_external_access_clocks_cb(*this, 0)
 	, m_graphics_read_cb(*this, 0xff)
 	, m_scanline_timer(nullptr)
@@ -120,10 +120,12 @@ xavix_bus_device::xavix_bus_device(const machine_config &mconfig, const char *ta
 }
 
 void xavix_bus_device::set_clients(
+		required_device<xavix_device> const &cpu,
 		required_device<xavix_video_device> const &video,
 		required_device<xavix_sound_device> const &sound,
 		required_device<xavix_dma_device> const &dma)
 {
+	m_cpu.set_tag(cpu);
 	m_video.set_tag(video);
 	m_sound.set_tag(sound);
 	m_dma.set_tag(dma);
@@ -158,6 +160,14 @@ void xavix_bus_device::device_start()
 	save_item(NAME(m_sample_address));
 	save_item(NAME(m_sample_sound));
 	save_item(NAME(m_sample_byte));
+	save_item(NAME(m_cpu_origin));
+	save_item(NAME(m_ram_scan_phase));
+	save_item(NAME(m_map_slots));
+	save_item(STRUCT_MEMBER(m_sprite_reads, start));
+	save_item(STRUCT_MEMBER(m_sprite_reads, address));
+	save_item(STRUCT_MEMBER(m_sprite_reads, length));
+	save_item(NAME(m_sprite_head));
+	save_item(NAME(m_sprite_tail));
 	save_item(NAME(m_tilemap_wait));
 	save_item(NAME(m_isolated_wait));
 	save_item(NAME(m_sustained_wait));
@@ -194,6 +204,11 @@ void xavix_bus_device::device_reset()
 	m_sample_address = 0;
 	m_sample_sound = false;
 	m_sample_byte = 0;
+	set_cpu_origin(xavix_clock(*this).now(), 0);
+	m_map_slots = 0;
+	m_sprite_reads.fill({});
+	m_sprite_head = 0;
+	m_sprite_tail = 0;
 	m_tilemap_wait = 0;
 	m_isolated_wait.fill(0);
 	m_sustained_wait.fill(0);
@@ -238,21 +253,61 @@ TIMER_CALLBACK_MEMBER(xavix_bus_device::bus_scanline)
 	m_sound->synchronize();
 	m_line_sound_reads = std::exchange(m_sound_reads, 0);
 	u64 const start = xavix_clock(*this).now();
-	m_grid_start = start + m_video->fetch_origin();
+	// The sprite scanner and periodic RAM reads share the master clock.
+	// Rounding each scanline timestamp can move them a clock apart.
+	m_grid_start = m_grid_start ? m_grid_start + m_line_clocks : start + m_video->fetch_origin();
+	// Anchor CPU cycles to the master clock once per line. This also
+	// accounts for rounding in the derived CPU frequency.
+	set_cpu_origin(xavix_clock(*this).rounded_master_clocks(m_cpu->local_time()), m_cpu->total_cycles());
 	while (m_sound_head != m_sound_position && m_sound_queue[m_sound_head].clock < start)
 		++m_sound_head;
 	m_column = 0;
 	m_graphics_address = 0;
 	m_sample_address = 0;
 	m_sample_sound = false;
-	update_bus_demand();
+
+	// A long queue can spill into blanking. Keep any unfinished RAM reads.
+	while ((m_sprite_head != m_sprite_tail) && (m_sprite_reads[m_sprite_head].start + m_sprite_reads[m_sprite_head].length <= start))
+		++m_sprite_head;
+	set_bus_demand(m_video->begin_scanline(m_line_clocks));
+}
+
+int xavix_bus_device::request_sprite_row(offs_t address, u8 bytes, int start_clock)
+{
+	int const access = m_external_access_clocks_cb(address);
+	if (access)
+		return 4 + bytes * access;
+
+	if ((address & 0x7fff) < 0x4000)
+	{
+		// RAM transfers start about four pixels before the raster
+		// comparison point. The initial scan phase is unknown.
+		u64 const first = m_grid_start - 4 * xavix_video_device::PICTURE_PIXEL_CLOCKS + start_clock;
+		u16 const base = address & 0x3fff;
+		u8 const clocks = 2 * std::min<int>(bytes, 0x4000 - base);
+		m_sprite_reads[m_sprite_tail++] = { first, base, clocks };
+		assert(m_sprite_head != m_sprite_tail);
+
+		// A coincident RAM scan waits until the first free byte slot.
+		u32 const gap = (RAM_SCAN_START + RAM_SCAN_CLOCKS - first % RAM_SCAN_CLOCKS) % RAM_SCAN_CLOCKS;
+		if ((gap < clocks) && !BIT(gap, 0))
+		{
+			m_sprite_reads[m_sprite_tail++] = { first + clocks, ram_scan_address(first + gap), 2 };
+			assert(m_sprite_head != m_sprite_tail);
+		}
+	}
+	return 3 + bytes * 2;
 }
 
 void xavix_bus_device::update_bus_demand()
 {
 	// Layer enables can change part way through a line. Count requests even
 	// when the host skips drawing the field.
-	auto const fetches = m_video->scanline_fetches();
+	set_bus_demand(m_video->scanline_fetches());
+}
+
+void xavix_bus_device::set_bus_demand(xavix_video_device::fetch_demand const &fetches)
+{
 	// Interpolate for rows with only some attribute bytes fetched.
 	auto const cost = [] (auto const &table, u32 reads, u32 columns) -> u32
 	{
@@ -266,6 +321,7 @@ void xavix_bus_device::update_bus_demand()
 	constexpr int columns = xavix_video_device::FETCH_COLUMNS;
 	u32 const narrow = fetches.map_reads_8;
 	u32 const wide = fetches.map_reads_16;
+	m_map_slots = fetches.map_slots;
 	m_tilemap_wait = narrow
 		? (cost(TILE8_WAIT_CLOCKS, narrow, columns) + cost(TILE8_WAIT_CLOCKS, narrow + wide * 2, columns) + 1) / 2
 		: cost(TILE16_WAIT_CLOCKS, wide, columns / 2);
@@ -331,7 +387,7 @@ u8 xavix_bus_device::undriven_r(u8 last_data, u8 access_clocks)
 	if (machine().side_effects_disabled() || m_dma->active() || !m_external_idle)
 		return last_data;
 
-	u64 const now = xavix_clock(*this).now() + m_cpu_phase_cb();
+	u64 const now = xavix_clock(*this).now() + m_cpu->bus_phase();
 	service_external_requests(now);
 	u8 const data = m_bus_free + m_external_idle > now ? sample_external_r(last_data) : last_data;
 	if (access_clocks)
@@ -486,7 +542,7 @@ void xavix_bus_device::before_cpu_access(u8 clocks)
 	// is already on the bus, latch it before the CPU replaces that byte.
 	u8 const source_clocks = xavix_bus_timing::clocks_with_turnaround(m_external_access_clocks_cb(transfer->source));
 	if (source_clocks && (clocks == 4 || source_clocks == 4)
-			&& transfer->clocks - m_cpu_phase_cb() - m_cpu_wait_clocks < source_clocks)
+			&& transfer->clocks - m_cpu->bus_phase() - m_cpu_wait_clocks < source_clocks)
 		m_dma->latch_source();
 }
 
@@ -548,7 +604,7 @@ u32 xavix_bus_device::dma_read_clocks(offs_t source, bool start)
 	m_first_dma_byte = start;
 	if (start)
 	{
-		u8 const phase = m_cpu_phase_cb();
+		u8 const phase = m_cpu->bus_phase();
 		launch += phase;
 		read += launch;
 
@@ -671,11 +727,51 @@ u8 xavix_bus_device::arbitrate_dma(u8 cpu_clocks, u8 phase, bool cpu_first)
 //  CPU and sprite grants
 //-------------------------------------------------
 
-int xavix_bus_device::cpu_wait_r() const
+void xavix_bus_device::set_cpu_origin(u64 master_clock, u64 cpu_cycles)
 {
-	// Bit 1 forces a wait even when idle. With bit 0 alone the current
-	// priority slot determines which requester waits.
-	return BIT(m_internal.control, 1) || (!BIT(m_internal.control, 0) && m_video->sprite_dma_active());
+	// RAM scans repeat on one subcycle of the CPU clock. Derive it from
+	// the same timestamp as the CPU origin, including any clock rounding.
+	constexpr u32 divider = xavix_device::CLOCK_DIVIDER;
+	static_assert(RAM_SCAN_CLOCKS % divider == 0);
+	m_cpu_origin = master_clock - cpu_cycles * divider;
+	m_ram_scan_phase = (RAM_SCAN_START + divider - master_clock % divider) % divider;
+}
+
+u64 xavix_bus_device::cpu_access_clock() const
+{
+	// A separately scaled CPU does not run at the hardware divider.
+	if (m_cpu->clock() == clock() / xavix_device::CLOCK_DIVIDER)
+		return m_cpu_origin + m_cpu->total_cycles() * xavix_device::CLOCK_DIVIDER + m_cpu->bus_phase();
+
+	return xavix_clock(*this).now() + m_cpu->bus_phase();
+}
+
+int xavix_bus_device::tilemap_slot(u64 clock, u32 width) const
+{
+	// With one eight-pixel tile plane, the map read precedes the external
+	// pixel fetch by about one pixel. Column zero is also read three clocks
+	// after column 31, before the prefetch for the following row.
+	u64 const elapsed = clock - m_grid_start - MAP_FIRST_CLOCK;
+	if (elapsed >= xavix_video_device::FETCH_COLUMNS * COLUMN_CLOCKS)
+		return -1;
+
+	constexpr int midpoint = xavix_video_device::FETCH_MIDPOINT;
+	int const slot = elapsed / COLUMN_CLOCKS;
+	u32 const phase = elapsed % COLUMN_CLOCKS;
+	if (phase < width)
+	{
+		int const index = slot < midpoint ? slot : slot + 1;
+		return (index < m_map_slots) ? index : -1;
+	}
+	if ((slot == midpoint - 1) && (phase - xavix_device::CLOCK_DIVIDER < width))
+		return midpoint;
+	return -1;
+}
+
+u16 xavix_bus_device::ram_scan_address(u64 clock)
+{
+	u64 const slot = (clock - RAM_SCAN_START) / RAM_SCAN_CLOCKS;
+	return (BIT(slot, 5, 4) << 10) | BIT(slot, 0, 5);
 }
 
 void xavix_bus_device::sprite_access()
@@ -683,107 +779,143 @@ void xavix_bus_device::sprite_access()
 	m_internal.advance(m_internal_slot);
 }
 
-u8 xavix_bus_device::cpu_access(u8 access_clocks, bool forced_wait)
+u8 xavix_bus_device::arbitrate_sprite_dma(u8 cpu_clocks, u8 wait, bool cpu_first, bool forced_wait)
 {
-	u8 const cpu_clocks = xavix_bus_timing::clocks_with_turnaround(access_clocks);
-	bool const cpu_first = m_internal.gated_priority(m_internal_slot) == CPU_PRIORITY;
-	u8 wait = 0;
-	if (dma_pending())
-		wait = arbitrate_dma(cpu_clocks, m_cpu_phase_cb(), cpu_first);
+	bool const was_requested = std::exchange(m_sprite_dma_requested, true);
+	// A CPU launch shares its first slot with the control write. Keep
+	// granting during CPU accesses so an odd external access cannot add a byte.
+	if (!m_video->sprite_dma_cpu_started() && !m_internal.control && !dma_pending())
+	{
+		m_video->run_sprite_dma();
+		return wait;
+	}
 
+	bool const shared = !BIT(m_internal.control, 1);
+	u32 grants = 1;
 	if (cpu_clocks)
-		wait = std::max(wait, external_wait(access_clocks, m_external_idle));
+	{
+		// The preceding internal grant fixes the phase of the first
+		// external access. Carry fractional slots through a burst.
+		u32 const period = shared ? 2 : 3;
+		u32 const clocks = cpu_clocks + wait + m_sprite_dma_phase;
+		grants = clocks / period;
+		m_sprite_dma_phase = clocks % period;
+	}
 	else
 	{
-		if (forced_wait)
+		// A CPU-first grant leaves one clock of a two-clock sprite
+		// slot. Otherwise the two transfers share all four clocks
+		// or interleave with the CPU, leaving one whole slot.
+		m_sprite_dma_phase = cpu_first ? 1 : (shared ? 0 : 2);
+		if (was_requested && !cpu_first)
+		{
+			// The initiating write grants just one byte.
 			wait = std::max<u8>(1, wait);
+			// Switching to wait states cannot withdraw an outstanding shared grant.
+			u32 const period = (shared || !forced_wait) ? 2 : 4;
+			grants = (xavix_device::CLOCK_DIVIDER + wait) / period;
+		}
+	}
 
-		// Spread the display waits over RAM accesses. A wait imposed
-		// by sprite DMA or $7810 can cover the same clock.
+	// With wait states, sustained internal transfers lose one of every
+	// 42 four-clock slots to the higher priority client. Count from the
+	// first contention because the initial hardware phase is unknown.
+	if (!was_requested || shared || cpu_clocks || !forced_wait)
+	{
+		m_sprite_dma_slots = 0;
+	}
+	else if (++m_sprite_dma_slots == 42)
+	{
+		m_sprite_dma_slots = 0;
+		if (cpu_first)
+		{
+			grants = 0;
+		}
+		else
+		{
+			// The CPU retries in the following slot.
+			wait += 4;
+			++grants;
+			++m_sprite_dma_slots;
+		}
+	}
+
+	// CPU bus callbacks run on whole cycles. Include the fraction
+	// carried from earlier waits when scheduling the granted bytes.
+	u32 const divider = xavix_device::CLOCK_DIVIDER;
+	u32 const clocks = std::max<u32>(divider, cpu_clocks) + wait + m_cpu->bus_phase();
+	m_video->grant_sprite_dma(grants, clocks / divider * divider, shared);
+	return wait;
+}
+
+u8 xavix_bus_device::cpu_internal_access(bool forced_wait)
+{
+	u8 const slot = m_internal_slot;
+	u8 wait = 0;
+	if (dma_pending())
+		wait = arbitrate_dma(0, m_cpu->bus_phase(), m_internal.gated_priority(slot) == CPU_PRIORITY);
+
+	// Overlapping requests share a wait. Account for the average tile
+	// cost even if another client has already taken this slot.
+	if (!m_map_slots)
+	{
 		m_internal_phase += xavix_device::CLOCK_DIVIDER * m_tilemap_wait;
 		if (m_internal_phase >= m_line_clocks)
 		{
 			m_internal_phase -= m_line_clocks;
 			wait = std::max<u8>(1, wait);
 		}
-
-		// The slot sequence continues between transfers and across control
-		// changes. Each CPU low-bus access and sprite source read advances it.
-		m_internal.advance(m_internal_slot);
 	}
+	if (forced_wait)
+		wait = std::max<u8>(1, wait);
 
-	bool const was_requested = std::exchange(m_sprite_dma_requested, m_video->sprite_dma_active());
-	// A CPU launch shares its first slot with the control write. Keep
-	// granting during CPU accesses so an odd external access cannot add a byte.
-	if (m_sprite_dma_requested && !m_video->sprite_dma_cpu_started() && !m_internal.control && !dma_pending())
-		m_video->run_sprite_dma();
-	else if (m_sprite_dma_requested)
+	// A scaled CPU can meet a RAM scan on any subcycle. Retire pending
+	// sprite reads even when the CPU already has to wait.
+	bool const check_scan = (m_cpu->bus_phase() == m_ram_scan_phase) || (m_cpu->clock() != clock() / xavix_device::CLOCK_DIVIDER);
+	if ((m_sprite_head != m_sprite_tail) || (!wait && (m_map_slots || check_scan)))
 	{
-		bool const shared = !BIT(m_internal.control, 1);
-		u32 grants = 1;
-		if (cpu_clocks)
-		{
-			// The preceding internal grant fixes the phase of the first
-			// external access. Carry fractional slots through a burst.
-			u32 const period = shared ? 2 : 3;
-			u32 const clocks = cpu_clocks + wait + m_sprite_dma_phase;
-			grants = clocks / period;
-			m_sprite_dma_phase = clocks % period;
-		}
-		else
-		{
-			// A CPU-first grant leaves one clock of a two-clock sprite
-			// slot. Otherwise the two transfers share all four clocks
-			// or interleave with the CPU, leaving one whole slot.
-			m_sprite_dma_phase = cpu_first ? 1 : (shared ? 0 : 2);
-			if (was_requested && !cpu_first)
-			{
-				// The initiating write grants just one byte.
-				wait = std::max<u8>(1, wait);
-				// Switching to wait states cannot withdraw an outstanding shared grant.
-				u32 const period = (shared || !forced_wait) ? 2 : 4;
-				grants = (xavix_device::CLOCK_DIVIDER + wait) / period;
-			}
-		}
+		u64 const now = cpu_access_clock();
+		if ((now % RAM_SCAN_CLOCKS == RAM_SCAN_START) || (m_map_slots && (tilemap_slot(now, 1) >= 0)))
+			wait = std::max<u8>(1, wait);
 
-		// With wait states, sustained internal transfers lose one of every
-		// 42 four-clock slots to the higher priority client. Count from the
-		// first contention because the initial hardware phase is unknown.
-		if (!was_requested || shared || cpu_clocks || !forced_wait)
+		while (m_sprite_head != m_sprite_tail)
 		{
-			m_sprite_dma_slots = 0;
-		}
-		else if (++m_sprite_dma_slots == 42)
-		{
-			m_sprite_dma_slots = 0;
-			if (cpu_first)
+			sprite_read const &read = m_sprite_reads[m_sprite_head];
+			if (now < read.start + read.length)
 			{
-				grants = 0;
+				if ((now >= read.start) && !BIT(now - read.start, 0))
+					wait = std::max<u8>(1, wait);
+				break;
 			}
-			else
-			{
-				// The CPU retries in the following slot.
-				wait += 4;
-				++grants;
-				++m_sprite_dma_slots;
-			}
+			++m_sprite_head;
 		}
-
-		// CPU bus callbacks run on whole cycles. Include the fraction
-		// carried from earlier waits when scheduling the granted bytes.
-		u32 const divider = xavix_device::CLOCK_DIVIDER;
-		u32 const clocks = std::max<u32>(divider, cpu_clocks) + wait + m_cpu_phase_cb();
-		m_video->grant_sprite_dma(grants, clocks / divider * divider, shared);
 	}
 
-	if (cpu_clocks)
-	{
-		m_external_idle = 0;
-		// Loads and stores both occupy the bus for the programmed length
-		// plus turnaround. The CPU has already counted one internal cycle.
-		wait += cpu_clocks - xavix_device::CLOCK_DIVIDER;
-	}
+	// The slot sequence continues between transfers and across control
+	// changes. Each CPU low-bus access and sprite source read advances it.
+	m_internal.advance(m_internal_slot);
+
+	if (m_video->sprite_dma_active())
+		wait = arbitrate_sprite_dma(0, wait, m_internal.gated_priority(slot) == CPU_PRIORITY, forced_wait);
 	else
-		m_external_idle = std::min(m_line_clocks, m_external_idle + xavix_device::CLOCK_DIVIDER + wait);
+		m_sprite_dma_requested = false;
+	m_external_idle = std::min(m_line_clocks, m_external_idle + xavix_device::CLOCK_DIVIDER + wait);
 	return wait;
+}
+
+u8 xavix_bus_device::cpu_external_access(u8 access_clocks)
+{
+	u8 const clocks = xavix_bus_timing::clocks_with_turnaround(access_clocks);
+	u8 wait = 0;
+	if (dma_pending())
+		wait = arbitrate_dma(clocks, m_cpu->bus_phase(), m_internal.gated_priority(m_internal_slot) == CPU_PRIORITY);
+	wait = std::max(wait, external_wait(access_clocks, m_external_idle));
+	if (m_video->sprite_dma_active())
+		wait = arbitrate_sprite_dma(clocks, wait, m_internal.gated_priority(m_internal_slot) == CPU_PRIORITY, false);
+	else
+		m_sprite_dma_requested = false;
+
+	// The CPU has already counted one internal cycle.
+	m_external_idle = 0;
+	return wait + clocks - xavix_device::CLOCK_DIVIDER;
 }

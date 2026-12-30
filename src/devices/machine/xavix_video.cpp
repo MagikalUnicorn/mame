@@ -63,7 +63,8 @@ xavix_video_device::xavix_video_device(const machine_config &mconfig, device_typ
 	, device_video_interface(mconfig, *this)
 	, device_gfx_interface(mconfig, *this)
 	, m_video_read_cb(*this)
-	, m_tilemap_enable_cb(*this)
+	, m_sprite_row_cb(*this)
+	, m_tilemap_demand_cb(*this)
 	, m_irq_cb(*this)
 	, m_nmi_cb(*this)
 	, m_vblank_cb(*this)
@@ -264,7 +265,7 @@ void xavix_video_device::device_start()
 	init_palette_bank(palette_bank::GRAPHICS);
 	decode_graphics();
 	m_video_read_cb.resolve();
-	m_tilemap_enable_cb.resolve_safe();
+	m_tilemap_demand_cb.resolve_safe();
 	m_sprite_request_cb.resolve();
 	screen().register_screen_bitmap(m_pen_bitmap);
 	m_color_effect_palette = std::make_unique<pen_t[]>(palette().entries() * COLOR_EFFECT_NOISE_LEVELS);
@@ -327,6 +328,15 @@ void xavix_video_device::device_start()
 	save_item(NAME(m_video_noise_feedback));
 	save_item(NAME(m_video_noise_ticks));
 	save_item(NAME(m_video_ctrl));
+	if (type() == XAVIX_VIDEO)
+	{
+		m_sprite_row_cb.resolve();
+		save_item(NAME(m_sprite_cursor));
+		m_sprite_scan = std::make_unique<sprite_scan[]>(PICTURE_END_ROW);
+		save_pointer(STRUCT_MEMBER(m_sprite_scan, index), PICTURE_END_ROW);
+		save_pointer(STRUCT_MEMBER(m_sprite_scan, launch), PICTURE_END_ROW);
+		save_pointer(STRUCT_MEMBER(m_sprite_scan, count), PICTURE_END_ROW);
+	}
 	save_item(NAME(m_sprite_address_mode));
 	save_item(NAME(m_transparent_pens));
 }
@@ -391,6 +401,12 @@ void xavix_video_device::device_reset()
 	m_video_noise_feedback[2] = 0x80;
 	m_video_noise_ticks = machine().time().as_ticks(clock());
 
+	if (m_sprite_scan)
+	{
+		m_sprite_cursor = 0;
+		for (int y = PICTURE_FIRST_ROW; y < PICTURE_END_ROW; ++y)
+			m_sprite_scan[y].count = 0;
+	}
 	m_sprite_address_mode = (type() == XAVIX_VIDEO) ? 0x0f : 0;
 	m_transparent_pens.fill(-1);
 
@@ -907,8 +923,9 @@ void xavix_video_device::tilemap_regs_w(offs_t offset, u8 data, u8 mem_mask)
 			latch_tilemap_bank(Layer, screen().hpos() + xoffset, screen().vpos() + yoffset);
 		}
 		regs[offset] = data;
-		if ((offset == TILEMAP_CTRL) && (changed & TILEMAP_ENABLE))
-			m_tilemap_enable_cb();
+		if (((offset == TILEMAP_CTRL) && (changed & (TILEMAP_ENABLE | TILEMAP_ATTRIBUTES | TILEMAP_INLINE_HEADER | 0x07)))
+				|| ((offset == TILEMAP_FORMAT) && BIT(changed, 4)))
+			m_tilemap_demand_cb();
 	}
 }
 

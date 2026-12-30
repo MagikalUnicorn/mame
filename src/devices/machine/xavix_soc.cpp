@@ -219,7 +219,8 @@ void xavix_soc_device::device_add_mconfig(machine_config &config)
 	m_maincpu->write_wait_callback().set(m_bus, FUNC(xavix_bus_device::cpu_wait_r));
 
 	XAVIX_VIDEO(config, m_video, DERIVED_CLOCK(1, 1));
-	m_video->set_tilemap_enable_callback(m_bus, FUNC(xavix_bus_device::update_bus_demand));
+	m_video->set_tilemap_demand_callback(m_bus, FUNC(xavix_bus_device::update_bus_demand));
+	m_video->set_sprite_row_callback(m_bus, FUNC(xavix_bus_device::request_sprite_row));
 	m_video->sprite_dma_source_callback().set([this] (offs_t offset) -> u8
 	{
 		m_bus->sprite_access();
@@ -228,9 +229,8 @@ void xavix_soc_device::device_add_mconfig(machine_config &config)
 
 	configure_common(config, xavix_generation::ORIGINAL);
 
-	m_bus->set_clients(m_video, m_sound, m_dma);
+	m_bus->set_clients(m_maincpu, m_video, m_sound, m_dma);
 	m_bus->graphics_read_callback().set(*this, FUNC(xavix_soc_device::read_external_data));
-	m_bus->cpu_phase_callback().set(m_maincpu, FUNC(xavix_device::bus_phase));
 	m_bus->external_access_clocks_callback().set(FUNC(xavix_soc_device::external_access_clocks));
 
 	// Bus waits can leave the next CPU access partway through a cycle.
@@ -809,7 +809,7 @@ u8 xavix_soc_device::cpu_bus_read(u32 address, u8 &data)
 	// Undriven register bits retain the preceding CPU byte, including the
 	// dummy read during an indexed page crossing.
 	m_cpu_data = data;
-	return m_bus->cpu_access(access, !access && m_bus->cpu_wait_r());
+	return access ? m_bus->cpu_external_access(access) : m_bus->cpu_internal_access(m_bus->cpu_wait_r());
 }
 
 u8 xavix2000_soc_device::cpu_bus_read(u32 address, u8 &)
@@ -833,7 +833,7 @@ u8 xavix_soc_device::cpu_bus_write(u32 address, u8 data, bool wait)
 		m_external_data = data;
 	}
 	m_cpu_data = data;
-	return m_bus->cpu_access(access, wait);
+	return access ? m_bus->cpu_external_access(access) : m_bus->cpu_internal_access(wait);
 }
 
 //-------------------------------------------------

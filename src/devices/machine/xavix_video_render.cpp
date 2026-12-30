@@ -722,6 +722,13 @@ auto xavix_video_device::decode_sprite_header(tile_data &tile) const -> inline_h
 	return decode_inline_header(tile);
 }
 
+bool xavix_video_device::sprite_in_range(int i, int y, bool lookahead) const
+{
+	// Reject rows outside even a 16-pixel sprite using just the Y plane.
+	int const distance = y - sprite_centre_y(i);
+	return (distance >= (lookahead ? -9 : -8)) && (distance < 8);
+}
+
 auto xavix_video_device::decode_sprite(int i) const -> sprite_data
 {
 	/* attribute 0 bits
@@ -767,15 +774,83 @@ auto xavix_video_device::decode_sprite(int i) const -> sprite_data
 	};
 }
 
+void xavix_video_device::scan_sprites(int line, u32 line_clocks, sprite_candidates const &sprites)
+{
+	// Keep this row's fetches from before horizontal wrap. Only the next
+	// row needs clearing before the scanner starts looking ahead.
+	if ((line + 1 >= PICTURE_FIRST_ROW) && (line + 1 < PICTURE_END_ROW))
+		m_sprite_scan[line + 1].count = 0;
+
+	// The scanner visits one descriptor per master clock, including on
+	// empty lines and across field boundaries. Skip over inactive entries.
+	u8 const cursor = m_sprite_cursor;
+	m_sprite_cursor += line_clocks;
+	if (!sprites.count)
+		return;
+
+	constexpr int scan_clocks = TILEMAP_WRAP_WIDTH * PICTURE_PIXEL_CLOCKS;
+	int slot = 0;
+	while (slot < sprites.count && sprites.entries[slot].index < cursor)
+		++slot;
+	if (slot == sprites.count)
+		slot = 0;
+
+	// The scan stalls after four matches. At low bit depths the measured
+	// interval is about 14.75 clocks per eight pixels. Wider data can take
+	// longer to fetch. Keep the fractional part across consecutive rows.
+	int release[4]{};
+	int count = 0;
+	int ready = 0;
+	int earliest = 0;
+	int t = u8(sprites.entries[slot].index - cursor);
+	while (t < scan_clocks)
+	{
+		auto const &sprite = sprites.entries[slot];
+		int const column = t / PICTURE_PIXEL_CLOCKS;
+		bool const next = sprite.left < column;
+		offs_t const address = sprite.address[next];
+		if ((u8(sprite.left - column) < SPRITE_WINDOW) && (address != sprite_candidate::INACTIVE))
+		{
+			// A full queue holds the scanner on the matching descriptor.
+			int const accepted = std::max({ t, earliest, (release[count & 3] + 3) / 4 });
+			m_sprite_cursor -= accepted - t;
+			t = accepted;
+			earliest = t + 4;
+			int const launch = std::max(ready, t * 4);
+			// The line buffer wraps before horizontal blanking. For the
+			// following row, express the launch relative to its left edge.
+			record_sprite_fetch(line + next, sprite.index, launch - (next ? scan_clocks * 4 : 0));
+			int const length = m_sprite_row_cb(address, sprite.bytes, (launch + 3) / 4);
+			ready = launch + std::max(length * 4, SPRITE_STRIP_QUARTER_CLOCKS * (sprite.width / 8));
+			release[count++ & 3] = std::max(ready, launch + (length + 8) * 4);
+		}
+		if (++slot == sprites.count)
+			slot = 0;
+		t += sprites.count == 1 ? SPRITE_COUNT : u8(sprites.entries[slot].index - sprite.index);
+	}
+}
+
+void xavix_video_device::record_sprite_fetch(int line, u8 index, int quarter_clocks)
+{
+	// A sprite can be fetched repeatedly as the window moves. At one
+	// strip per 14.75 clocks the list fits a full line (up to 143 entries)
+	// and the lookahead from the previous line (up to 82 entries).
+	assert(m_sprite_scan && (line >= PICTURE_FIRST_ROW) && (line < PICTURE_END_ROW));
+	auto &scan = m_sprite_scan[line];
+	assert(scan.count < scan.index.size());
+	scan.index[scan.count] = index;
+	scan.launch[scan.count++] = quarter_clocks;
+}
+
 void xavix_video_device::draw_sprites(const rectangle &cliprect)
 {
 	auto const [xoffset, yoffset] = picture_offset();
 	LOGMASKED(LOG_SPRITES, "[sprite] address mode=%02x\n", m_sprite_address_mode);
 
-	// Decode RAM descriptors once for this partial update, without caching across writes.
+	// A partial update may cover just one line. Decode a descriptor on
+	// its first visit, and never keep it across sprite or segment writes.
 	std::array<sprite_data, SPRITE_COUNT> sprites;
-	for (int i = 0; i < SPRITE_COUNT; ++i)
-		sprites[i] = decode_sprite(i);
+	std::array<bool, SPRITE_COUNT> decoded{};
 
 	// Keep pixel fetches in scanline order: graphics can come from mapped memory.
 	for (int line = cliprect.top(); line <= cliprect.bottom(); ++line)
@@ -786,10 +861,20 @@ void xavix_video_device::draw_sprites(const rectangle &cliprect)
 		if ((source_line < PICTURE_FIRST_ROW) || (source_line >= PICTURE_END_ROW))
 			continue;
 
-		// Priority comes from attr1. Lower-numbered equal-priority sprites win;
-		// epo_golf requires this order to assemble the hole correctly.
-		for (int i = SPRITE_COUNT - 1; i >= 0; --i)
+		// First opaque arrival wins equal priorities on original XaviX.
+		// Draw in reverse fetch order so the earliest pixel is written last.
+		// On later chips retain the lower-index approximation (epo_golf).
+		sprite_scan const *const scan = m_sprite_scan ? &m_sprite_scan[source_line] : nullptr;
+		for (int slot = (scan ? scan->count : SPRITE_COUNT) - 1; slot >= 0; --slot)
 		{
+			int const i = scan ? scan->index[slot] : slot;
+			if (!scan && !sprite_in_range(i, source_line, false))
+				continue;
+			if (!decoded[i])
+			{
+				sprites[i] = decode_sprite(i);
+				decoded[i] = true;
+			}
 			auto const &sprite = sprites[i];
 			int const tile_line = source_line - sprite.y;
 			if ((tile_line < 0) || (tile_line >= sprite.tile.height))
@@ -805,7 +890,8 @@ void xavix_video_device::draw_sprites(const rectangle &cliprect)
 
 			tile_data tile = sprite.tile;
 			decode_sprite_header(tile);
-			draw_tile_line(cliprect, tile, sprite.x, line, tile_line, xoffset);
+			std::optional<int> const launch = scan ? std::optional<int>(scan->launch[slot]) : std::nullopt;
+			draw_tile_line(cliprect, tile, sprite.x, line, tile_line, xoffset, nullptr, launch);
 		}
 	}
 }
@@ -852,15 +938,17 @@ u32 xavix_video_device::tile_data::external_bytes(int line, int x, bool wrap, u6
 }
 
 template <typename Visitor>
-auto xavix_video_device::scanline_graphics(int line, Visitor &&visit) const -> tilemap_reads
+auto xavix_video_device::scanline_graphics(int line, Visitor &&visit, sprite_candidates *sprites) const -> tilemap_reads
 {
 	int const y = line + picture_offset().second;
-	if ((y < PICTURE_FIRST_ROW) || (y >= PICTURE_END_ROW))
+	bool const current = (y >= PICTURE_FIRST_ROW) && (y < PICTURE_END_ROW);
+	bool const next = sprites && (y + 1 >= PICTURE_FIRST_ROW) && (y + 1 < PICTURE_END_ROW);
+	if (!current && !next)
 		return {};
 
 	// Count the same rows on skipped fields without drawing the picture.
 	tilemap_reads maps;
-	for (int layer = 0; layer < 2; ++layer)
+	for (int layer = 0; current && (layer < 2); ++layer)
 	{
 		// The two maps fetch together on columns where both need a new tile.
 		auto const map = tilemap_layout(layer);
@@ -873,28 +961,52 @@ auto xavix_video_device::scanline_graphics(int line, Visitor &&visit) const -> t
 
 	for (int i = 0; i < SPRITE_COUNT; ++i)
 	{
-		// Reject rows outside even a 16-pixel sprite before reading the other planes.
-		int const distance = y - sprite_centre_y(i);
-		if ((distance < -8) || (distance >= 8))
+		if (!sprite_in_range(i, y, next))
 			continue;
 
 		sprite_data sprite = decode_sprite(i);
 		int const row = y - sprite.y;
-		if ((row < 0) || (row >= sprite.tile.height) || (sprite.x + sprite.tile.width <= 0) || (sprite.x >= TILEMAP_WRAP_WIDTH))
+		bool const active = current && (row >= 0) && (row < sprite.tile.height);
+		bool const wrapped = next && (sprite.x < SPRITE_WINDOW) && (row + 1 >= 0) && (row + 1 < sprite.tile.height);
+		if ((!active && !wrapped) || (sprite.x + sprite.tile.width <= 0) || (sprite.x >= TILEMAP_WRAP_WIDTH))
 			continue;
 
 		auto const header = decode_sprite_header(sprite.tile);
-		visit(sprite.tile, sprite.x, row, true, header);
+		if (sprites)
+		{
+			// When the lookahead wraps, the pixels come from the following row.
+			sprites->entries[sprites->count++] = {
+				{ active ? sprite.tile.row_address(row) : sprite_candidate::INACTIVE,
+				  wrapped ? sprite.tile.row_address(row + 1) : sprite_candidate::INACTIVE },
+				u8(i), s16(sprite.x), u8(sprite.tile.width), u8(sprite.tile.width * sprite.tile.bpp / 8)
+			};
+		}
+		if (active)
+			visit(sprite.tile, sprite.x, row, true, header);
 	}
 	return maps;
 }
 
+auto xavix_video_device::begin_scanline(u32 line_clocks) -> fetch_demand
+{
+	int const line = screen().vpos();
+	sprite_candidates sprites;
+	auto const demand = collect_fetches(line, &sprites);
+	scan_sprites(line + picture_offset().second, line_clocks, sprites);
+	return demand;
+}
+
 auto xavix_video_device::scanline_fetches(int ahead) const -> fetch_demand
+{
+	return collect_fetches(screen().vpos() + ahead, nullptr);
+}
+
+auto xavix_video_device::collect_fetches(int line, sprite_candidates *sprites) const -> fetch_demand
 {
 	// Read mapped tile planes and packet headers without side effects.
 	auto const dis = machine().disable_side_effects();
 	fetch_demand result{};
-	auto const maps = scanline_graphics(screen().vpos() + ahead, [&result] (tile_data const &tile, int x, int row, bool sprite, inline_header header)
+	auto const maps = scanline_graphics(line, [&result] (tile_data const &tile, int x, int row, bool sprite, inline_header header)
 	{
 		result.header_bytes += std::popcount(header.commands);
 		u32 const bytes = tile.external_bytes(row, x, !sprite, header.commands, result.graphics);
@@ -910,7 +1022,13 @@ auto xavix_video_device::scanline_fetches(int ahead) const -> fetch_demand
 			result.tile_bytes += bytes;
 			++result.tile_rows;
 		}
-	});
+	}, sprites);
+	// Column zero closes the last picture row without a following prefetch.
+	if ((maps.narrow == FETCH_COLUMNS) && !maps.wide)
+	{
+		int const y = line + picture_offset().second;
+		result.map_slots = (y == PICTURE_END_ROW - 1) ? FETCH_MIDPOINT + 1 : FETCH_COLUMNS + 1;
+	}
 	result.map_reads_8 = maps.narrow;
 	result.map_reads_16 = maps.wide;
 	return result;
@@ -981,7 +1099,8 @@ auto superxavix_video_device::display_reads() -> display_demand
 	return result;
 }
 
-void xavix_video_device::draw_tile_line(const rectangle &cliprect, const tile_data &tile, int xpos, int ypos, int line, int xoffset, tilemap_pair const *ties)
+void xavix_video_device::draw_tile_line(const rectangle &cliprect, const tile_data &tile, int xpos, int ypos, int line, int xoffset,
+		tilemap_pair const *ties, std::optional<int> launch)
 {
 	// The backdrop hides priority-zero tiles and sprites on original XaviX.
 	if (!tile.priority && (type() == XAVIX_VIDEO))
@@ -993,6 +1112,27 @@ void xavix_video_device::draw_tile_line(const rectangle &cliprect, const tile_da
 	int const last_x = first_x + (tile.width - 1) * m_video_hres_scale + tile.layout.pixel_width - 1;
 	if ((first_x > cliprect.right()) || (last_x < cliprect.left()))
 		return;
+
+	int left = cliprect.left();
+	int right = cliprect.right();
+	if (launch)
+	{
+		// On original XaviX the beam overtakes the fetch in either
+		// orientation. Its lead grows linearly from left to right, so
+		// each visit supplies one interval of dots. Clip only the output
+		// to preserve the order of mapped graphics reads.
+		assert(m_video_hres_scale == 1 && !tile.layout.pixel_phase && tile.layout.pixel_width == 1);
+		constexpr int pixel = PICTURE_PIXEL_CLOCKS * 8;
+		constexpr int window = (SPRITE_WINDOW - 1) * pixel;
+		int const last = tile.width - 1;
+		int const step = pixel + (tile.layout.flip_x ? SPRITE_PIXEL_EIGHTH_CLOCKS : -SPRITE_PIXEL_EIGHTH_CLOCKS);
+		int const lead = xpos * pixel - *launch * 2 + SPRITE_LEAD_CLOCKS * 8
+				- (tile.layout.flip_x ? last * SPRITE_PIXEL_EIGHTH_CLOCKS : 0);
+		if (lead < 0)
+			left = std::max(left, first_x + (step - 1 - lead) / step);
+		if (lead + last * step > window)
+			right = std::min(right, last_x - (lead + last * step - window + step - 1) / step);
+	}
 
 	// Palette selectors name 16-colour blocks; wider formats ignore unaligned low bits.
 	// ttv_lotr selects 0x0f for 5-bpp data and expects the aligned 0x0e block.
@@ -1012,8 +1152,8 @@ void xavix_video_device::draw_tile_line(const rectangle &cliprect, const tile_da
 		if (m_transparent_pens[pen >> 4] == pen)
 			continue;
 
-		int const first = std::max(output_x, cliprect.left());
-		int const end = std::min(output_x + tile.layout.pixel_width, cliprect.right() + 1);
+		int const first = std::max(output_x, left);
+		int const end = std::min(output_x + tile.layout.pixel_width, right + 1);
 		for (int destination = first; destination < end; ++destination)
 		{
 			if (tile.priority < priority_line[destination])
