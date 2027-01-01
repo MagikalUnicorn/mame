@@ -16,6 +16,7 @@ public:
 	xavix_timer_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock, xavix_generation generation = xavix_generation::SUPER_XAVIX);
 
 	template <typename... T> void set_irq_callback(T &&... args) { m_irq_cb.set(std::forward<T>(args)...); }
+	auto count_read_delay_callback() { return m_count_read_delay_cb.bind(); }
 	void map(address_map &map) ATTR_COLD;
 
 protected:
@@ -53,6 +54,7 @@ private:
 	TIMER_CALLBACK_MEMBER(timer_expired);
 
 	device_delegate<void (int, u64)> m_irq_cb;
+	devcb_read8 m_count_read_delay_cb;
 	xavix_generation const m_generation;
 	emu_timer *m_timer;
 	u8 m_ctrl;

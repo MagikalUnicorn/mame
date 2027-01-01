@@ -114,6 +114,8 @@ public:
 	u32 dma_read_clocks(offs_t source, bool start);
 	u8 dma_completion_clocks(offs_t source);
 	bool dma_counter_wait() const;
+	s8 sprite_dma_counter_offset() const;
+	u8 timer_read_delay() const;
 	u16 idle_ram_address();
 	u8 undriven_r(u8 last_data, u8 access_clocks);
 	u8 sample_external_r(u8 last_data);
@@ -133,6 +135,7 @@ protected:
 
 private:
 	static constexpr u8 NORMAL_ACCESS_CLOCKS = 3;
+	static constexpr u8 WAIT_ACCESS_CLOCKS = NORMAL_ACCESS_CLOCKS + 1;
 	static constexpr u32 RAM_SCAN_CLOCKS = 168;
 	// The first tile grant is 36 clocks into the scan modulo 42 on NTSC.
 	// Only the relative phase is known. Use the earliest matching scan.
@@ -149,6 +152,12 @@ private:
 		u64 clock;
 		u8 length;
 		u8 data;
+	};
+
+	struct sprite_retry
+	{
+		u8 wait;
+		s8 extra_grants;
 	};
 
 	struct ram_read
@@ -194,6 +203,8 @@ private:
 	u8 arbitrate_dma(u8 cpu_clocks, bool cpu_first);
 	u8 cpu_external_access(u8 access_clocks, u8 clocks);
 	u32 clocks_to_ram_scan() const;
+	sprite_retry sprite_dma_retry(bool cpu_first) const;
+	sprite_retry sprite_dma_read_retry() const;
 	u32 external_sprite_grants(u8 clocks, u8 &wait, bool cpu_first, bool shared);
 	u8 arbitrate_sprite_dma(u8 clocks, u8 wait, bool cpu_first, bool forced_wait, bool external);
 	u32 display_wait(display_queue &line, u64 base, u64 now, u64 end);
@@ -201,7 +212,7 @@ private:
 	u8 external_wait(u64 now, u8 access_clocks, u8 clocks);
 	u32 service_external_requests(u64 now, std::optional<u8> dma_access = {}, u8 launch = 0);
 	u64 cpu_access_clock() const;
-	bool ram_slot_busy(u64 clock);
+	bool ram_slot_busy(u64 clock, u8 slot_clocks = NORMAL_ACCESS_CLOCKS);
 	int tilemap_slot(u64 clock, u32 width) const;
 	void advance_column();
 

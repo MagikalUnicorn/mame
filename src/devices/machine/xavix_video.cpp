@@ -67,7 +67,7 @@ xavix_video_device::xavix_video_device(const machine_config &mconfig, device_typ
 	, m_nmi_cb(*this)
 	, m_vblank_cb(*this)
 	, m_cpu_read_clocks_cb(*this, 1)
-	, m_sprite_dma_counter_wait_cb(*this, 0)
+	, m_sprite_dma_counter_offset_cb(*this)
 	, m_sprite_dma_source_cb(*this, 0xff)
 	, m_sprite_dma_request_cb(*this)
 	, m_spriteram(*this, "spriteram")
@@ -266,6 +266,7 @@ void xavix_video_device::device_start()
 	decode_graphics();
 	m_video_read_cb.resolve();
 	m_tilemap_demand_cb.resolve_safe();
+	m_sprite_dma_counter_offset_cb.resolve_safe(0);
 	m_sprite_dma_request_cb.resolve();
 	screen().register_screen_bitmap(m_pen_bitmap);
 	m_color_effect_palette = std::make_unique<pen_t[]>(palette().entries() * COLOR_EFFECT_NOISE_LEVELS);
@@ -777,20 +778,22 @@ void xavix_video_device::update_pen(int pen, u16 data)
 	m_color_effect_palette_valid = false;
 }
 
-// The delayed CPU read can see the next sprite byte on the same
-// edge as a general DMA source read. The grant still runs on its timer.
+// Sample the counters at the CPU read without moving the transfer timer.
 u8 xavix_video_device::sprite_dma_source_r(offs_t offset)
 {
-	if (sprite_dma_active() && m_sprite_dma_counter_wait_cb())
-		return ((get_u16le(m_sprite_dma_src) + 1) & m_sprite_dma_source_mask) >> (8 * offset);
-	return m_sprite_dma_src[offset];
+	s8 const delta = sprite_dma_active() ? m_sprite_dma_counter_offset_cb() : 0;
+	return ((get_u16le(m_sprite_dma_src) + delta) & m_sprite_dma_source_mask) >> (8 * offset);
 }
 
 u8 xavix_video_device::sprite_dma_count_r()
 {
-	if (sprite_dma_active() && m_sprite_dma_counter_wait_cb())
-		return m_sprite_dma_count == 1 ? m_sprite_dma_len : m_sprite_dma_count - 1;
-	return m_sprite_dma_count;
+	s8 const delta = sprite_dma_active() ? m_sprite_dma_counter_offset_cb() : 0;
+	if ((delta > 0) && (m_sprite_dma_count == 1))
+		return m_sprite_dma_len;
+	// A write to the reload length doesn't change the current row.
+	if ((delta < 0) && !m_sprite_dma_row)
+		return 1;
+	return m_sprite_dma_count - delta;
 }
 
 void xavix_video_device::sprite_dma_ctrl_w(u8 data)

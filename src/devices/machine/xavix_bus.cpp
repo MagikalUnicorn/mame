@@ -858,6 +858,50 @@ bool xavix_bus_device::dma_counter_wait() const
 			&& m_internal.gated_priority(m_internal_slot) != CPU_PRIORITY;
 }
 
+auto xavix_bus_device::sprite_dma_retry(bool cpu_first) const -> sprite_retry
+{
+	// A RAM scan can displace a sprite grant in the first half of a
+	// wait-state slot, or delay the CPU for a second grant in the last half.
+	u32 const scan = clocks_to_ram_scan();
+	if (scan >= WAIT_ACCESS_CLOCKS)
+		return { };
+	if (cpu_first && (scan < 2))
+		return { 0, -1 };
+	if (!cpu_first && (scan >= 2))
+		return { WAIT_ACCESS_CLOCKS, 1 };
+	return { 2, 0 };
+}
+
+auto xavix_bus_device::sprite_dma_read_retry() const -> sprite_retry
+{
+	if (!m_video->sprite_dma_granted() || machine().side_effects_disabled()
+			|| !machine().scheduler().currently_executing())
+		return { };
+
+	// Reads sample the current slot before cpu_access advances the table.
+	return sprite_dma_retry(m_internal.gated_priority(m_internal_slot) == CPU_PRIORITY);
+}
+
+s8 xavix_bus_device::sprite_dma_counter_offset() const
+{
+	if (!BIT(m_internal.control, 1))
+		return m_dma->counter_advances(read_or_write::READ) ? 1 : 0;
+
+	// A lost grant exposes the previous byte. With two grants the CPU
+	// sees the first byte before the second one is transferred.
+	return sprite_dma_read_retry().extra_grants;
+}
+
+u8 xavix_bus_device::timer_read_delay() const
+{
+	if (!BIT(m_internal.control, 1) || !m_video->sprite_dma_active())
+		return 0;
+
+	// Only a second grant delays the timer sample until the CPU retries.
+	sprite_retry const retry = sprite_dma_read_retry();
+	return (retry.extra_grants > 0) ? retry.wait : 0;
+}
+
 u8 xavix_bus_device::arbitrate_dma(u8 cpu_clocks, bool cpu_first)
 {
 	auto const transfer = m_dma->pending_transfer();
@@ -1077,10 +1121,10 @@ u32 xavix_bus_device::external_sprite_grants(u8 clocks, u8 &wait, bool cpu_first
 		if (displaced && grants)
 			--grants;
 
-		// A scan at the end of a CPU-first access takes the next slot.
+		// A coincident scan absorbs the CPU turnaround clock.
 		u32 turnaround;
 		if (cpu_first)
-			turnaround = (!scan || (scan > length)) ? 1 : 0;
+			turnaround = (scan > length) ? 1 : 0;
 		else if (displaced)
 			turnaround = 0;
 		else
@@ -1157,28 +1201,16 @@ u8 xavix_bus_device::arbitrate_sprite_dma(u8 clocks, u8 wait, bool cpu_first, bo
 			// The initiating write grants just one byte. Later accesses
 			// occupy whole two-clock slots, or four clocks per byte with
 			// wait states. General DMA can extend the access further.
-			u8 const period = (shared || !forced_wait) ? 2 : 4;
-			wait = std::max<u8>(period == 2 ? (clocks & 1) : 4 - clocks, wait);
+			u8 const period = (shared || !forced_wait) ? 2 : WAIT_ACCESS_CLOCKS;
+			wait = std::max<u8>((period == 2) ? (clocks & 1) : (period - clocks), wait);
 			grants = (clocks + wait) / period;
 		}
-	}
 
-	// A RAM scan can interrupt either half of a four-clock internal
-	// slot. The priority setting selects who retries.
-	if (!shared && granted && !external)
-	{
-		u32 const scan = clocks_to_ram_scan();
-		if (scan < 4)
+		if (!shared && granted)
 		{
-			if ((scan < 2) != cpu_first)
-				wait += 2;
-			else if (cpu_first)
-				grants = 0;
-			else
-			{
-				wait += 4;
-				++grants;
-			}
+			sprite_retry const retry = sprite_dma_retry(cpu_first);
+			wait += retry.wait;
+			grants += retry.extra_grants;
 		}
 	}
 
@@ -1189,9 +1221,9 @@ u8 xavix_bus_device::arbitrate_sprite_dma(u8 clocks, u8 wait, bool cpu_first, bo
 // Check the RAM scan relative to the end of the CPU cycle, including
 // the extra clock in wait-state mode. Sound requests its descriptor
 // one clock before reading it.
-bool xavix_bus_device::ram_slot_busy(u64 clock)
+bool xavix_bus_device::ram_slot_busy(u64 clock, u8 slot_clocks)
 {
-	return (clock % RAM_SCAN_CLOCKS == RAM_SCAN_START + NORMAL_ACCESS_CLOCKS + BIT(m_internal.control, 1))
+	return (clock % RAM_SCAN_CLOCKS == RAM_SCAN_START + slot_clocks)
 			|| m_sound->descriptor_read(clock + 1);
 }
 
@@ -1231,22 +1263,32 @@ u8 xavix_bus_device::cpu_access(u8 external_clocks, read_or_write access, bool w
 	// changes. Each CPU low-bus access and sprite source read advances it.
 	m_internal.advance(m_internal_slot);
 
+	// A write changing the wait setting finishes with the previous timing.
 	bool const sprite = m_video->sprite_dma_active();
-	bool const slow = BIT(m_internal.control, 1);
+	bool const slow = sprite ? BIT(m_internal.control, 1) : forced_wait;
+
 	// The launch write still uses an ordinary wait-state CPU slot.
 	if (!sprite || (slow && !m_video->sprite_dma_granted()))
 	{
-		// Check the grant for the next access after sampling control writes.
 		// Fast reads use the earlier clock. Wait-state mode needs both clocks free.
 		u64 const end = now + clocks;
 		if (slow)
 		{
-			while (ram_slot_busy(end + wait - 1) || ram_slot_busy(end + wait))
+			while (ram_slot_busy(end + wait - 1, WAIT_ACCESS_CLOCKS)
+					|| ram_slot_busy(end + wait, WAIT_ACCESS_CLOCKS))
 				++wait;
 		}
 		else
 		{
-			while (ram_slot_busy(end + wait - m_fast_read))
+			u64 const sample = m_fast_read ? (end - 1) : end;
+			u8 const initial = wait;
+			while (ram_slot_busy(sample + wait))
+				++wait;
+
+			// The deferred sprite byte can take the first slot after a RAM scan.
+			u64 const retry = now + wait;
+			if ((wait > initial) && (m_ram_head != m_ram_tail) && (m_ram_queue[m_ram_head].start == retry)
+					&& (retry % RAM_SCAN_CLOCKS == RAM_SCAN_START + 1))
 				++wait;
 		}
 	}

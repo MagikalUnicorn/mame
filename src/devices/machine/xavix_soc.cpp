@@ -247,7 +247,7 @@ void xavix_soc_device::device_add_mconfig(machine_config &config)
 	m_video->set_tilemap_demand_callback(m_bus, FUNC(xavix_bus_device::update_bus_demand));
 	m_video->set_sprite_row_callback(m_bus, FUNC(xavix_bus_device::request_sprite_row));
 	m_video->cpu_read_clocks_callback().set(m_bus, FUNC(xavix_bus_device::cpu_read_clocks));
-	m_video->sprite_dma_counter_wait_callback().set([this] () -> int { return m_dma->counter_advances(read_or_write::READ); });
+	m_video->set_sprite_dma_counter_offset_callback(m_bus, FUNC(xavix_bus_device::sprite_dma_counter_offset));
 	m_video->sprite_dma_source_callback().set([this] (offs_t offset) -> u8
 	{
 		m_bus->sprite_dma_access();
@@ -261,6 +261,7 @@ void xavix_soc_device::device_add_mconfig(machine_config &config)
 	m_bus->external_access_clocks_callback().set(FUNC(xavix_soc_device::external_access_clocks));
 
 	m_adc->set_wait_callback(m_bus, FUNC(xavix_bus_device::cpu_wait));
+	m_timer->count_read_delay_callback().set(m_bus, FUNC(xavix_bus_device::timer_read_delay));
 
 	m_math->set_clock(DERIVED_CLOCK(1, 1));
 	m_math->open_bus_callback().set(*this, FUNC(xavix_soc_device::cpu_open_bus_r));

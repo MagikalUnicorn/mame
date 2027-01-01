@@ -27,6 +27,7 @@ DEFINE_DEVICE_TYPE(XAVIX_TIMER, xavix_timer_device, "xavix_timer", "XaviX Genera
 xavix_timer_device::xavix_timer_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock, xavix_generation generation)
 	: device_t(mconfig, XAVIX_TIMER, tag, owner, clock)
 	, m_irq_cb(*this)
+	, m_count_read_delay_cb(*this, 0)
 	, m_generation(generation)
 {
 }
@@ -265,7 +266,10 @@ u8 xavix_timer_device::count_r()
 	if (machine().side_effects_disabled())
 		return current_counter(xavix_clock(*this).now()).count;
 	synchronize(read_or_write::READ);
-	return m_count;
+	// The bus accounts for the wait. Sample the counter on the retry
+	// without advancing the scheduled interrupt ahead of CPU time.
+	u8 const delay = m_count_read_delay_cb();
+	return delay ? current_counter(xavix_clock(*this).now() + delay).count : m_count;
 }
 
 u8 xavix_timer_device::mode_r()
