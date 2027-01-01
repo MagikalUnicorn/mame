@@ -113,6 +113,7 @@ public:
 	void before_external_access(u8 access_clocks);
 	u32 dma_read_clocks(offs_t source, bool start);
 	u8 dma_completion_clocks(offs_t source);
+	bool dma_counter_wait() const;
 	u16 idle_ram_address();
 	u8 undriven_r(u8 last_data, u8 access_clocks);
 	u8 sample_external_r(u8 last_data);
@@ -192,12 +193,15 @@ private:
 	TIMER_CALLBACK_MEMBER(bus_scanline);
 	u8 arbitrate_dma(u8 cpu_clocks, bool cpu_first);
 	u8 cpu_external_access(u8 access_clocks, u8 clocks);
+	u32 clocks_to_ram_scan() const;
+	u32 external_sprite_grants(u8 clocks, u8 &wait, bool cpu_first, bool shared);
 	u8 arbitrate_sprite_dma(u8 clocks, u8 wait, bool cpu_first, bool forced_wait, bool external);
 	u32 display_wait(display_queue &line, u64 base, u64 now, u64 end);
 	void end_scan();
 	u8 external_wait(u64 now, u8 access_clocks, u8 clocks);
 	u32 service_external_requests(u64 now, std::optional<u8> dma_access = {}, u8 launch = 0);
 	u64 cpu_access_clock() const;
+	bool ram_slot_busy(u64 clock);
 	int tilemap_slot(u64 clock, u32 width) const;
 	void advance_column();
 
@@ -250,8 +254,6 @@ private:
 	bool m_first_dma_byte;
 	u8 m_low_dma_irq_clocks;
 	u8 m_sprite_dma_phase;
-	u8 m_sprite_dma_slots;
-	bool m_sprite_dma_requested;
 };
 
 class xavix2000_bus_device : public xavix_bus_device_base

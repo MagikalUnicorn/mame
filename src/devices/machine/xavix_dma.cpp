@@ -43,6 +43,7 @@ xavix_dma_device::xavix_dma_device(const machine_config &mconfig, const char *ta
 	, m_generation(generation)
 	, m_bus_request_cb(*this)
 	, m_read_clocks_cb(*this)
+	, m_counter_wait_cb(*this, 0)
 	, m_completion_clocks_cb(*this, 2)
 	, m_source_read_cb(*this, 0)
 	, m_destination_write_cb(*this)
@@ -195,8 +196,29 @@ bool xavix_dma_device::source_read_this_clock() const
 			&& m_source_read_clock == xavix_clock(*this).now();
 }
 
+// The CPU samples counters one clock later when it shares a slot with
+// sprite DMA. The transfer itself remains on the timer.
+bool xavix_dma_device::counter_advances(read_or_write phase)
+{
+	if (m_generation != xavix_generation::ORIGINAL || machine().side_effects_disabled()
+			|| !machine().scheduler().currently_executing())
+		return false;
+
+	auto const pending = pending_transfer();
+	if (!pending || pending->clocks != 1 || !m_counter_wait_cb(get_u16le(m_dst.data())))
+		return false;
+
+	// The last source read also writes the final byte.
+	u16 const remaining = get_u16le(m_len.data());
+	if (phase == read_or_write::READ)
+		return pending->reading && remaining;
+	return !pending->reading || remaining == 1;
+}
+
 u8 xavix_dma_device::src_r(offs_t offset)
 {
+	if (counter_advances(read_or_write::READ))
+		return (source_address() + 1) >> (offset * 8);
 	return source_read_this_clock() ? m_previous_src[offset] : m_src[offset];
 }
 
@@ -212,6 +234,8 @@ void xavix_dma_device::src_w(offs_t offset, u8 data)
 
 u8 xavix_dma_device::dst_r(offs_t offset)
 {
+	if (counter_advances(read_or_write::WRITE))
+		return ((get_u16le(m_dst.data()) + 1) & 0x7fff) >> (offset * 8);
 	return m_dst[offset];
 }
 
@@ -225,6 +249,8 @@ void xavix_dma_device::dst_w(offs_t offset, u8 data)
 
 u8 xavix_dma_device::len_r(offs_t offset)
 {
+	if (counter_advances(read_or_write::READ))
+		return (get_u16le(m_len.data()) - 1) >> (offset * 8);
 	return source_read_this_clock() ? m_previous_len[offset] : m_len[offset];
 }
 

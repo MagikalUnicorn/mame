@@ -247,6 +247,7 @@ void xavix_soc_device::device_add_mconfig(machine_config &config)
 	m_video->set_tilemap_demand_callback(m_bus, FUNC(xavix_bus_device::update_bus_demand));
 	m_video->set_sprite_row_callback(m_bus, FUNC(xavix_bus_device::request_sprite_row));
 	m_video->cpu_read_clocks_callback().set(m_bus, FUNC(xavix_bus_device::cpu_read_clocks));
+	m_video->sprite_dma_counter_wait_callback().set([this] () -> int { return m_dma->counter_advances(read_or_write::READ); });
 	m_video->sprite_dma_source_callback().set([this] (offs_t offset) -> u8
 	{
 		m_bus->sprite_dma_access();
@@ -271,6 +272,12 @@ void xavix_soc_device::device_add_mconfig(machine_config &config)
 	m_sound->sample_read_callback().set(FUNC(xavix_soc_device::sound_data_r));
 
 	m_dma->set_read_clocks_callback(m_bus, FUNC(xavix_bus_device::dma_read_clocks));
+	m_dma->counter_wait_callback().set([this] (offs_t destination) -> int
+	{
+		// Writes to the DMA registers can replace a counter instead of
+		// incrementing it. Leave these reads to the transfer callback.
+		return (destination < 0x7980 || destination > 0x7988) && m_bus->dma_counter_wait();
+	});
 	m_dma->completion_clocks_callback().set(m_bus, FUNC(xavix_bus_device::dma_completion_clocks));
 	m_dma->source_read_callback().set(FUNC(xavix_soc_device::dma_source_r));
 	m_dma->destination_write_callback().set([this] (offs_t address, u8 data)

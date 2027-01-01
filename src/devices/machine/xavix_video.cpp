@@ -67,6 +67,7 @@ xavix_video_device::xavix_video_device(const machine_config &mconfig, device_typ
 	, m_nmi_cb(*this)
 	, m_vblank_cb(*this)
 	, m_cpu_read_clocks_cb(*this, 1)
+	, m_sprite_dma_counter_wait_cb(*this, 0)
 	, m_sprite_dma_source_cb(*this, 0xff)
 	, m_sprite_dma_request_cb(*this)
 	, m_spriteram(*this, "spriteram")
@@ -134,10 +135,10 @@ void xavix_video_device::map(address_map &map)
 
 	// Sprite DMA
 	map(0x6fe0, 0x6fe0).lr8(NAME([this] () -> u8 { return m_sprite_dma_ctrl; })).w(FUNC(xavix_video_device::sprite_dma_ctrl_w));
-	map(0x6fe1, 0x6fe2).lrw8(NAME([this] (offs_t offset) -> u8 { return m_sprite_dma_src[offset]; }), NAME([this] (offs_t offset, u8 data) { m_sprite_dma_src[offset] = data & (m_sprite_dma_source_mask >> (8 * offset)); }));
+	map(0x6fe1, 0x6fe2).r(FUNC(xavix_video_device::sprite_dma_source_r)).lw8(NAME([this] (offs_t offset, u8 data) { m_sprite_dma_src[offset] = data & (m_sprite_dma_source_mask >> (8 * offset)); }));
 	map(0x6fe5, 0x6fe5).lrw8(NAME([this] () -> u8 { return m_sprite_dma_dst; }), NAME([this] (u8 data) { m_sprite_dma_dst = data & (SPRITE_RAM_PLANES - 1); }));
 	// Reads expose the active byte count; writes supply the next reload value.
-	map(0x6fe6, 0x6fe6).lrw8(NAME([this] () -> u8 { return m_sprite_dma_count; }), NAME([this] (u8 data) { m_sprite_dma_len = data; }));
+	map(0x6fe6, 0x6fe6).r(FUNC(xavix_video_device::sprite_dma_count_r)).lw8(NAME([this] (u8 data) { m_sprite_dma_len = data; }));
 
 	// Arena window and status
 	map(0x6fe8, 0x6fe8).rw(FUNC(xavix_video_device::arena_start_r), FUNC(xavix_video_device::arena_start_w)); // r/w tested
@@ -308,6 +309,7 @@ void xavix_video_device::device_start()
 		save_item(NAME(m_bus_expiry));
 		save_item(NAME(m_sprite_dma_shared));
 		save_item(NAME(m_sprite_dma_cpu_started));
+		save_item(NAME(m_sprite_dma_granted));
 		save_item(NAME(m_sprite_dma_write));
 	}
 	save_item(NAME(m_arena_start));
@@ -432,6 +434,7 @@ void xavix_video_device::device_reset()
 	m_sprite_dma_ctrl = 0;
 	m_sprite_dma_shared = false;
 	m_sprite_dma_cpu_started = false;
+	m_sprite_dma_granted = false;
 	m_sprite_dma_write = 0;
 	m_sprite_dma_timer->adjust(attotime::never);
 	for (auto &regs : m_tilemap_regs)
@@ -774,6 +777,22 @@ void xavix_video_device::update_pen(int pen, u16 data)
 	m_color_effect_palette_valid = false;
 }
 
+// The delayed CPU read can see the next sprite byte on the same
+// edge as a general DMA source read. The grant still runs on its timer.
+u8 xavix_video_device::sprite_dma_source_r(offs_t offset)
+{
+	if (sprite_dma_active() && m_sprite_dma_counter_wait_cb())
+		return ((get_u16le(m_sprite_dma_src) + 1) & m_sprite_dma_source_mask) >> (8 * offset);
+	return m_sprite_dma_src[offset];
+}
+
+u8 xavix_video_device::sprite_dma_count_r()
+{
+	if (sprite_dma_active() && m_sprite_dma_counter_wait_cb())
+		return m_sprite_dma_count == 1 ? m_sprite_dma_len : m_sprite_dma_count - 1;
+	return m_sprite_dma_count;
+}
+
 void xavix_video_device::sprite_dma_ctrl_w(u8 data)
 {
 	bool const start = (data & SPRITE_DMA_RUN) && !(m_sprite_dma_ctrl & SPRITE_DMA_RUN);
@@ -792,6 +811,9 @@ void xavix_video_device::sprite_dma_ctrl_w(u8 data)
 		m_sprite_dma_request_cb();
 	else if (start)
 	{
+		// A transfer can finish on the operand fetch just before the next
+		// start write. Only a new transfer gets a fresh first grant.
+		m_sprite_dma_granted = false;
 		// General DMA can also write the control register, outside a CPU cycle.
 		m_sprite_dma_cpu_started = machine().scheduler().currently_executing() && !machine().side_effects_disabled();
 		m_sprite_dma_timer->adjust(clocks_to_attotime(SPRITE_DMA_BYTE_CLOCKS));
@@ -806,6 +828,7 @@ void xavix_video_device::run_sprite_dma()
 {
 	// Without competing grants the sprite engine uses a continuous
 	// two-clock cadence, independent of CPU instruction boundaries.
+	m_sprite_dma_granted = true;
 	m_sprite_dma_shared = true;
 	if (m_sprite_dma_timer->param())
 		m_sprite_dma_timer->adjust(clocks_to_attotime(SPRITE_DMA_BYTE_CLOCKS));
@@ -815,6 +838,7 @@ void xavix_video_device::grant_sprite_dma(u32 bytes, u32 clocks, bool shared)
 {
 	// Distribute the grants within the CPU access, finishing before its
 	// next bus cycle can sample the byte count or write to sprite RAM.
+	m_sprite_dma_granted = true;
 	m_sprite_dma_shared = shared;
 	if (!bytes)
 	{

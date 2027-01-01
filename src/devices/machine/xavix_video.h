@@ -88,6 +88,7 @@ public:
 	auto nmi_callback() { return m_nmi_cb.bind(); }
 	auto vblank_callback() { return m_vblank_cb.bind(); }
 	auto cpu_read_clocks_callback() { return m_cpu_read_clocks_cb.bind(); }
+	auto sprite_dma_counter_wait_callback() { return m_sprite_dma_counter_wait_cb.bind(); }
 	auto sprite_dma_source_callback() { return m_sprite_dma_source_cb.bind(); }
 	template <typename... T> void set_sprite_dma_request_callback(T &&... args) { m_sprite_dma_request_cb.set(std::forward<T>(args)...); }
 
@@ -103,6 +104,7 @@ public:
 	int fetch_origin() const { return -counter_offset().first * PICTURE_PIXEL_CLOCKS; }
 	int sprite_dma_active() const { return (m_sprite_dma_ctrl & SPRITE_DMA_RUN) != 0; }
 	bool sprite_dma_cpu_started() const { return m_sprite_dma_cpu_started; }
+	bool sprite_dma_granted() const { return m_sprite_dma_granted; }
 	void accept_sprite_dma_read();
 	void run_sprite_dma();
 	void grant_sprite_dma(u32 bytes, u32 clocks, bool shared);
@@ -372,6 +374,7 @@ protected:
 	devcb_write_line m_nmi_cb;
 	devcb_write_line m_vblank_cb;
 	devcb_read8 m_cpu_read_clocks_cb;
+	devcb_read_line m_sprite_dma_counter_wait_cb;
 	devcb_read8 m_sprite_dma_source_cb;
 	device_delegate<void ()> m_sprite_dma_request_cb;
 	required_shared_ptr<u8> m_spriteram;
@@ -394,6 +397,7 @@ protected:
 	u8 m_sprite_dma_ctrl;
 	bool m_sprite_dma_shared;
 	bool m_sprite_dma_cpu_started;
+	bool m_sprite_dma_granted;
 	u8 m_sprite_dma_write;
 	emu_timer *m_sprite_dma_timer;
 	u8 m_arena_start;
@@ -482,6 +486,8 @@ private:
 	static rgb_t pen_color(u16 palette_data);
 	rectangle arena_effect_area() const;
 	u16 apply_color_effect(u16 data, u8 noise) const;
+	u8 sprite_dma_source_r(offs_t offset);
+	u8 sprite_dma_count_r();
 	void sprite_dma_ctrl_w(u8 data);
 	TIMER_CALLBACK_MEMBER(sprite_dma_tick);
 	void latch_tilemap_bank(u32 layer, int x, int y);

@@ -19,6 +19,7 @@ public:
 
 	template <typename... T> void set_bus_request_callback(T &&... args) { m_bus_request_cb.set(std::forward<T>(args)...); }
 	template <typename... T> void set_read_clocks_callback(T &&... args) { m_read_clocks_cb.set(std::forward<T>(args)...); }
+	auto counter_wait_callback() { return m_counter_wait_cb.bind(); }
 	auto completion_clocks_callback() { return m_completion_clocks_cb.bind(); }
 	auto source_read_callback() { return m_source_read_cb.bind(); }
 	auto destination_write_callback() { return m_destination_write_cb.bind(); }
@@ -31,10 +32,14 @@ public:
 		u32 source;
 		int clocks;
 		bool reading;
+
+		// A pending read precedes the two-clock destination slot.
+		int clocks_to_write() const { return clocks + (reading ? 2 : 0); }
 	};
 
 	bool active() const { return BIT(m_ctrl, 0); }
 	std::optional<transfer> pending_transfer() const;
+	bool counter_advances(read_or_write phase);
 	void latch_source();
 	void delay_transfer(u8 clocks);
 	void external_release_w(int state);
@@ -78,6 +83,7 @@ private:
 	xavix_generation const m_generation;
 	device_delegate<void ()> m_bus_request_cb;
 	device_delegate<u32 (offs_t, bool)> m_read_clocks_cb;
+	devcb_read_line m_counter_wait_cb;
 	devcb_read8 m_completion_clocks_cb;
 	devcb_read8 m_source_read_cb;
 	devcb_write8 m_destination_write_cb;
