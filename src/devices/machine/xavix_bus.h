@@ -119,6 +119,7 @@ public:
 	void sprite_dma_access();
 	void sound_read(offs_t address, u8 data);
 	void update_bus_demand();
+	void synchronize_display();
 	void update_external_timing();
 	int request_sprite_row(offs_t address, u8 bytes, int start_clock);
 
@@ -163,10 +164,18 @@ private:
 		u16 clocks;
 	};
 
+	struct sprite_read
+	{
+		offs_t address;
+		u16 start;
+		u8 bytes;
+		u8 clocks;
+	};
+
 	struct display_queue
 	{
 		std::array<display_read, xavix_video_device::FETCH_COLUMNS + 1> tiles;
-		std::array<display_read, 256> sprites;
+		std::array<sprite_read, 256> sprites;
 		u8 tile_head;
 		u8 tile_count;
 		u8 sprite_head;
@@ -177,13 +186,14 @@ private:
 	// DMA always uses the full two-clock turnaround. Zero denotes an internal read.
 	static constexpr u8 clocks_with_turnaround(u8 access) { return access ? access + 2 : 0; }
 	static u16 ram_scan_address(u64 clock);
+	u8 sprite_read_clocks(offs_t address, u8 bytes);
 	void set_bus_demand(xavix_video_device::fetch_demand const &fetches);
 	void set_external_demand(xavix_video_device::fetch_demand const &fetches);
 	TIMER_CALLBACK_MEMBER(bus_scanline);
 	u8 arbitrate_dma(u8 cpu_clocks, bool cpu_first);
 	u8 cpu_external_access(u8 access_clocks, u8 clocks);
 	u8 arbitrate_sprite_dma(u8 clocks, u8 wait, bool cpu_first, bool forced_wait, bool external);
-	u32 display_wait(u64 now);
+	u32 display_wait(display_queue &line, u64 base, u64 now, u64 end);
 	void end_scan();
 	u8 external_wait(u64 now, u8 access_clocks, u8 clocks);
 	u32 service_external_requests(u64 now, std::optional<u8> dma_access = {}, u8 launch = 0);

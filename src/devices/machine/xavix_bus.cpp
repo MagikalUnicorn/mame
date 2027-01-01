@@ -178,7 +178,9 @@ void xavix_bus_device::device_start()
 		auto &line = m_display[i];
 		save_item(STRUCT_MEMBER(line.tiles, start), i);
 		save_item(STRUCT_MEMBER(line.tiles, clocks), i);
+		save_item(STRUCT_MEMBER(line.sprites, address), i);
 		save_item(STRUCT_MEMBER(line.sprites, start), i);
+		save_item(STRUCT_MEMBER(line.sprites, bytes), i);
 		save_item(STRUCT_MEMBER(line.sprites, clocks), i);
 		save_item(NAME(line.tile_head), i);
 		save_item(NAME(line.tile_count), i);
@@ -277,7 +279,7 @@ TIMER_CALLBACK_MEMBER(xavix_bus_device::bus_scanline)
 	u64 const start = xavix_clock(*this).now();
 	if (m_display[m_display_line].scanning)
 	{
-		display_wait(start);
+		display_wait(m_display[m_display_line], m_grid_start, start, m_grid_start + m_line_clocks);
 		end_scan();
 	}
 
@@ -316,15 +318,24 @@ TIMER_CALLBACK_MEMBER(xavix_bus_device::bus_scanline)
 	}
 }
 
+u8 xavix_bus_device::sprite_read_clocks(offs_t address, u8 bytes)
+{
+	// Byte-addressed rows can straddle two timing areas or the internal bus.
+	u32 const remaining = 0x8000 - (address & 0x7fff);
+	u8 const access = m_external_access_clocks_cb(address);
+	if (bytes <= remaining)
+		return bytes * access;
+
+	return remaining * access + (bytes - remaining) * m_external_access_clocks_cb(address + remaining);
+}
+
 int xavix_bus_device::request_sprite_row(offs_t address, u8 bytes, int start_clock)
 {
-	int const access = m_external_access_clocks_cb(address);
-	if (access)
+	if (u8 const clocks = sprite_read_clocks(address, bytes))
 	{
 		// The scanner can launch the same sprite row more than once.
 		auto &line = m_display[m_display_line];
-		u16 const clocks = bytes * access;
-		line.sprites[line.sprite_count++] = { u16(start_clock), clocks };
+		line.sprites[line.sprite_count++] = { address, u16(start_clock), bytes, clocks };
 		return line.scanning ? 0 : SPRITE_SETUP_CLOCKS + clocks;
 	}
 
@@ -366,11 +377,28 @@ void xavix_bus_device::set_bus_demand(xavix_video_device::fetch_demand const &fe
 	m_graphics_commands = 0;
 }
 
+void xavix_bus_device::synchronize_display()
+{
+	// Only transfers granted before a timing write keep the old rate.
+	u64 const now = xavix_clock(*this).now();
+	display_wait(m_display[m_display_line], m_grid_start, now, std::min(now, m_grid_start + m_line_clocks));
+}
+
 void xavix_bus_device::update_external_timing()
 {
-	// A timing change does not restart the current display burst.
-	if (m_row_bytes || m_display[m_display_line].sprite_count || m_has_sound_reads)
+	auto &line = m_display[m_display_line];
+	for (u32 i = line.sprite_head; i < line.sprite_count; ++i)
+	{
+		auto &row = line.sprites[i];
+		row.clocks = sprite_read_clocks(row.address, row.bytes);
+	}
+	if (m_row_bytes || line.sprite_count || m_has_sound_reads)
+	{
+		// A tile already requested may still be waiting behind a sprite.
+		u8 const head = line.tile_head;
 		set_external_demand(m_video->scanline_fetches());
+		line.tile_head = std::min(head, line.tile_count);
+	}
 }
 
 void xavix_bus_device::set_external_demand(xavix_video_device::fetch_demand const &fetches)
@@ -683,11 +711,8 @@ void xavix_bus_device::end_scan()
 	}
 }
 
-u32 xavix_bus_device::display_wait(u64 now)
+u32 xavix_bus_device::display_wait(display_queue &line, u64 base, u64 now, u64 end)
 {
-	bool const previous = now < m_grid_start;
-	auto &line = m_display[m_display_line ^ previous];
-	u64 const base = previous ? m_grid_start - m_line_clocks : m_grid_start;
 	while ((line.tile_head < line.tile_count) || (line.sprite_head < line.sprite_count))
 	{
 		// The display wins a simultaneous request. A CPU data phase
@@ -695,18 +720,19 @@ u32 xavix_bus_device::display_wait(u64 now)
 		u32 const tile = (line.tile_head < line.tile_count) ? line.tiles[line.tile_head].start : m_line_clocks;
 		u32 const sprite = (line.sprite_head < line.sprite_count) ? line.sprites[line.sprite_head].start : m_line_clocks;
 		u64 const due = base + std::min(tile, sprite);
-		if ((now < due) || (due >= base + m_line_clocks))
+		if (now < due)
 			break;
 
 		u64 const release = std::max(due, m_display_free);
 		u64 const start = std::max(release, m_display_ready);
-		if (start >= base + m_line_clocks)
+		if (start >= end)
 			break;
 
-		// A waiting sprite can precede one tile. Check for another
-		// pending column at bus release, before the setup gap.
-		u32 const next = (line.tile_head + 1 < line.tile_count) ? line.tiles[line.tile_head + 1].start : tile;
-		if ((base + tile <= start) && ((base + sprite > start) || (base + next <= release)))
+		// A sprite can precede a tile until the next column is due.
+		// Measured burst times favour giving the last tile priority
+		// as soon as it is due. Sample at bus release, before setup.
+		u32 const deadline = (line.tile_head + 1 < line.tile_count) ? line.tiles[line.tile_head + 1].start : tile;
+		if ((base + tile <= start) && ((base + sprite > start) || (base + deadline <= release)))
 		{
 			m_display_free = start + line.tiles[line.tile_head++].clocks;
 			m_display_ready = m_display_free + STRIP_SETUP_CLOCKS;
@@ -736,10 +762,12 @@ u8 xavix_bus_device::external_wait(u64 now, u8 access_clocks, u8 clocks)
 	u32 const isolated = m_isolated_wait;
 	u32 wait = clocks * m_external_busy_ratio;
 	u32 const limit = clocks * (xavix_device::MAX_READ_STRETCH - 1);
-	auto const &line = m_display[m_display_line ^ (now < m_grid_start)];
+	bool const previous = now < m_grid_start;
+	auto &line = m_display[previous ? (m_display_line ^ 1) : m_display_line];
 	if (line.tile_count || line.sprite_count)
 	{
-		wait = std::min(wait + (display_wait(now) << 16), limit << 16);
+		u64 const base = previous ? m_grid_start - m_line_clocks : m_grid_start;
+		wait = std::min(wait + (display_wait(line, base, now, base + m_line_clocks) << 16), limit << 16);
 	}
 	else if (idle)
 	{

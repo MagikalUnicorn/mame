@@ -817,11 +817,19 @@ void xavix_two_area_soc_device_base<Bus>::external_control_w(offs_t offset, u8 d
 	// Cartridges see all bits, including the EEPROM select at $7901 bit 3
 	// and the ROM/peripheral selection at $7902 used by the Popira games.
 	LOG("%s: external_control_w %u = %02x\n", machine().describe_context(), offset, data);
-	u8 const changed = std::exchange(m_external_control[offset], data) ^ data;
-	external_control_changed(offset, data);
+	bool const timing_changed = (m_external_control[offset] ^ data) & ((offset == 2) ? 0x01 : 0x07);
 	if constexpr (std::is_same_v<Bus, xavix_bus_device>)
 	{
-		if (changed & ((offset == 2) ? 0x01 : 0x07))
+		if (timing_changed)
+			m_bus->synchronize_display();
+	}
+
+	m_external_control[offset] = data;
+	external_control_changed(offset, data);
+
+	if constexpr (std::is_same_v<Bus, xavix_bus_device>)
+	{
+		if (timing_changed)
 			m_bus->update_external_timing();
 	}
 }
