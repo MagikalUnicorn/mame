@@ -11,7 +11,7 @@
     resetting the control registers and completion sequence.
 
     TODO:
-    - Verify the assumed divide-by-four converter clock on original XaviX and XaviX2000.
+    - Verify the assumed divide-by-four converter clock on XaviX2000.
     - Measure the gain of AN0 and AN1 with control bits 2 and 3 respectively.
     - Determine when changing the rate from 2 to 1 ends conversion early
       with only the high bits of the result available on original XaviX.
@@ -162,7 +162,8 @@ void xavix_adc_device::begin_step()
 	}
 }
 
-// Original XaviX clocks the converter from the selected divider tap.
+// Original XaviX resets the divider on Start. At the fastest rate the
+// first rising edge is four master clocks later, then one every eight clocks.
 
 xavix_adc_device::access_time xavix_adc_device::original_access_clocks(read_or_write access)
 {
@@ -219,15 +220,10 @@ void xavix_adc_device::start_original(bool busy)
 		schedule_original_completion();
 }
 
-u32 xavix_adc_device::original_half_period(u8 rate) const
-{
-	return m_converter_clock_divider * ORIGINAL_RATE_DIVIDERS[rate];
-}
-
 std::pair<u32, u32> xavix_adc_device::original_period_and_phase() const
 {
 	// Measure phase from the rising edge of the selected divider bit.
-	u32 const half = original_half_period(m_rate_select);
+	u32 const half = ORIGINAL_HALF_PERIODS[m_rate_select];
 	return { 2 * half, (m_original_phase + half) % (2 * half) };
 }
 
@@ -235,8 +231,8 @@ void xavix_adc_device::change_original_rate(u8 previous)
 {
 	// Changing taps preserves the divider. Count a rising edge
 	// and end tracking if the new hold interval has elapsed.
-	u32 const old_half = original_half_period(previous);
-	u32 const half = original_half_period(m_rate_select);
+	u32 const old_half = ORIGINAL_HALF_PERIODS[previous];
+	u32 const half = ORIGINAL_HALF_PERIODS[m_rate_select];
 	if (m_request_pending && m_original_phase >= half)
 	{
 		m_request_pending = false;
@@ -250,7 +246,7 @@ void xavix_adc_device::change_original_rate(u8 previous)
 		// period even with both taps high. Measurements fit a brief
 		// low level if either intermediate selection (0 or 3) is low.
 		bool const intermediate_low = (previous == 2) && (m_rate_select == 1)
-				&& (!(m_original_phase & original_half_period(0)) || !(m_original_phase & original_half_period(3)));
+				&& (!(m_original_phase & ORIGINAL_HALF_PERIODS[0]) || !(m_original_phase & ORIGINAL_HALF_PERIODS[3]));
 		if (!(m_original_phase & old_half) || intermediate_low)
 			--m_countdown;
 	}
@@ -320,7 +316,7 @@ void xavix_adc_device::schedule_original_timer()
 	}
 
 	u64 const when = m_request_pending
-			? m_last_update_ticks + original_half_period(m_rate_select) - m_original_phase
+			? m_last_update_ticks + ORIGINAL_HALF_PERIODS[m_rate_select] - m_original_phase
 			: m_original_completion_clock;
 	m_conversion_timer->adjust(when ? clocks_to_attotime(when) - machine().time() : attotime::never);
 }

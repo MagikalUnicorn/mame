@@ -48,7 +48,8 @@ protected:
 	virtual void sound_stream_update(sound_stream &stream) override;
 
 private:
-	static constexpr std::array<u8, 8> ORIGINAL_RATE_DIVIDERS = { 32, 64, 128, 1, 2, 4, 8, 16 };
+	// Master clocks from Start to the first rising edge for each rate.
+	static constexpr std::array<u16, 8> ORIGINAL_HALF_PERIODS = { 128, 256, 512, 4, 8, 16, 32, 64 };
 	static constexpr u32 ORIGINAL_CONVERSION_EDGES = 9;
 	static constexpr std::array<u16, 8> XAVIX2000_RELOAD_COUNTS = { 511, 1024, 2047, 22, 31, 63, 127, 255 };
 	static constexpr u32 HOLD_STATE = 2;
@@ -77,7 +78,6 @@ private:
 	void original_ctrl_w(u8 data);
 	void original_rate_select_w(u8 data);
 	void start_original(bool busy);
-	u32 original_half_period(u8 rate) const;
 	std::pair<u32, u32> original_period_and_phase() const;
 	void change_original_rate(u8 previous);
 	void schedule_original_completion();
