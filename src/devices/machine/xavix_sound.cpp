@@ -1053,8 +1053,8 @@ xavix_sound_device::voice_output xavix_sound_device::advance_wave(u32 voice_inde
 
 	case WAVE_NOISE:
 		if (carry)
-			next_position = (base >> 1) ^ ((base & 1) ? voice.wave_loop : 0);
-		next_raw = (next_position & 1) ? 0x81 : 0x7f;
+			next_position = (base >> 1) ^ (BIT(base, 0) ? 0 : voice.wave_loop);
+		next_raw = BIT(next_position, 0) ? 0x81 : 0x7f;
 		break;
 
 	case WAVE_LOOPING_SAMPLE:
