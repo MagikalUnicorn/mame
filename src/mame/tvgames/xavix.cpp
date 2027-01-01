@@ -2716,10 +2716,8 @@ xavix_hikara_i2c_device::xavix_hikara_i2c_device(const machine_config &mconfig, 
 
 void xavix_hikara_state::xavix_hikara(machine_config &config)
 {
-	// The music sequencer misses its deadlines at original XaviX speeds.
 	// TODO: Confirm the SoC fitted to the player.
-	xavix2000(config);
-	XAVIX_CART_SLOT(config, m_cartslot, xavix_cart_slot_device::cart_devices, nullptr);
+	xavix_cart(config);
 
 	// JP2010019869A shows analogue dry monitoring; omit that route until its slow host playback is resolved.
 	m_soc->set_adc_audio_channel(0);
