@@ -410,7 +410,7 @@ void xavix_bus_device::set_external_demand(xavix_video_device::fetch_demand cons
 	u32 tiles = 0, tile_bytes = 0, tile_clocks = 0;
 	u32 sprites = 0, sprite_bytes = 0, sprite_clocks = 0;
 	u32 extra_sprite_clocks = 0;
-	std::array<u16, xavix_video_device::FETCH_COLUMNS> lengths{};
+	std::array<u16, xavix_video_device::FETCH_COLUMNS + 1> lengths{};
 	for (u32 i = 0; i < fetches.external.size(); ++i)
 	{
 		auto const &region = fetches.external[i];
@@ -431,10 +431,10 @@ void xavix_bus_device::set_external_demand(xavix_video_device::fetch_demand cons
 		tile_clocks += length * region.tile_bytes;
 		if (region.tile_bytes)
 		{
-			for (u32 mask = fetches.tile_start_mask; mask; mask &= mask - 1)
+			for (u64 mask = fetches.tile_start_mask; mask; mask &= mask - 1)
 			{
-				int const column = std::countr_zero(mask);
-				lengths[column] += length * region.tile_lengths[column];
+				int const slot = std::countr_zero(mask);
+				lengths[slot] += length * region.tile_lengths[slot];
 			}
 		}
 		sprite_clocks += length * region.sprite_bytes;
@@ -468,21 +468,19 @@ void xavix_bus_device::set_external_demand(xavix_video_device::fetch_demand cons
 	if (tiles && !has_headers && (wide || plain)
 			&& (tiles == u32(std::popcount(fetches.tile_start_mask))))
 	{
-		// Issue both strips of a wide tile in the second slot. Column
-		// zero closes this line and starts the next at the central wrap.
-		constexpr u32 midpoint = xavix_video_device::FETCH_MIDPOINT;
-		constexpr int columns = xavix_video_device::FETCH_COLUMNS;
-		u32 const shift = midpoint - (wide ? 1 : 0);
-		for (u32 i = fetches.first_column; i < fetches.end_column; ++i)
+		// The closing fetch shares the preceding column's time slot.
+		// The next row's first fetch has its own length and start time.
+		constexpr int midpoint = xavix_video_device::FETCH_MIDPOINT;
+		for (int i = 0; i < xavix_video_device::FETCH_COLUMNS; ++i)
 		{
 			u16 const start = TILE_DATA_FIRST_CLOCK + i * COLUMN_CLOCKS;
-			u16 const length = lengths[(i + shift) % columns];
+			u16 const length = lengths[(i < midpoint) ? i : (i + 1)];
 			if (length)
 				line.tiles[line.tile_count++] = { start, length };
-			if ((i == midpoint - 1) && lengths[0])
+			if ((i == midpoint - 1) && lengths[midpoint])
 			{
 				u32 const gap = length ? length + STRIP_SETUP_CLOCKS : MIDPOINT_OFFSET;
-				line.tiles[line.tile_count++] = { u16(start + gap), lengths[0] };
+				line.tiles[line.tile_count++] = { u16(start + gap), lengths[midpoint] };
 			}
 		}
 	}

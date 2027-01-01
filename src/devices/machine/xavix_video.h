@@ -58,10 +58,9 @@ public:
 	struct fetch_demand
 	{
 		fetch_addresses graphics;
-		u32 tile_start_mask;
+		u64 tile_start_mask;
 		bool internal_sprites;
 		tilemap_slots planes;
-		u8 first_column, end_column;
 		u32 map_reads_8;
 		u32 map_reads_16;
 
@@ -69,7 +68,7 @@ public:
 		struct region
 		{
 			u32 header_bytes;
-			std::array<u8, FETCH_COLUMNS> tile_lengths;
+			tilemap_slots tile_lengths;
 			u32 tile_bytes;
 			u32 tile_rows;
 			u32 sprite_bytes;
@@ -271,6 +270,8 @@ protected:
 		u32 bytes = 0;
 	};
 
+	enum class fetch_type { SPRITE, TILE, PREFETCH };
+
 	struct tile_data
 	{
 		offs_t address;
@@ -282,7 +283,7 @@ protected:
 		pixel_layout layout;
 
 		offs_t row_address(int line) const;
-		void collect_fetches(int line, int x, bool sprite, inline_header header, fetch_demand &demand) const;
+		void collect_fetches(int line, int x, fetch_type type, inline_header header, fetch_demand &demand) const;
 	};
 
 	struct sprite_data
