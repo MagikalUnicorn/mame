@@ -137,7 +137,6 @@ private:
 	// Only the relative phase is known. Use the earliest matching scan.
 	static constexpr u32 RAM_SCAN_START = 16;
 	static constexpr u32 TILEMAP_FIRST_CLOCK = COLUMN_CLOCKS - xavix_video_device::PICTURE_PIXEL_CLOCKS;
-	static constexpr u32 TILE_DATA_FIRST_CLOCK = COLUMN_CLOCKS + xavix_video_device::PICTURE_PIXEL_CLOCKS + 1;
 	static constexpr u32 MIDPOINT_OFFSET = 3;
 	static constexpr u32 STRIP_SETUP_CLOCKS = 5;
 	static constexpr u32 SPRITE_SETUP_CLOCKS = 4;
@@ -186,6 +185,7 @@ private:
 	// DMA always uses the full two-clock turnaround. Zero denotes an internal read.
 	static constexpr u8 clocks_with_turnaround(u8 access) { return access ? access + 2 : 0; }
 	static u16 ram_scan_address(u64 clock);
+	static u16 tile_data_clock(u32 slot);
 	u8 sprite_read_clocks(offs_t address, u8 bytes);
 	void set_bus_demand(xavix_video_device::fetch_demand const &fetches);
 	void set_external_demand(xavix_video_device::fetch_demand const &fetches);
@@ -232,8 +232,8 @@ private:
 	bool m_fast_read;
 	xavix_video_device::tilemap_slots m_tilemap_planes;
 	u8 m_max_tilemap_planes;
-	// At least 14 clocks between rows, at most one delayed RAM scan
-	// per 168 clocks, plus the four entries in flight at blanking.
+	// At least 14 clocks between rows, up to one split row
+	// per 168 clocks for the RAM scan, plus four rows in flight at blanking.
 	std::array<ram_read, 256> m_ram_queue;
 	u8 m_ram_head;
 	u8 m_ram_tail;

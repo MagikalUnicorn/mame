@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <limits>
 #include <utility>
 
 #define VERBOSE 0
@@ -347,16 +348,24 @@ int xavix_bus_device::request_sprite_row(offs_t address, u8 bytes, int start_clo
 		u64 const first = m_grid_start - 4 * xavix_video_device::PICTURE_PIXEL_CLOCKS + start_clock;
 		u16 const base = address & 0x3fff;
 		u8 const clocks = 2 * std::min<int>(bytes, 0x4000 - base);
-		m_ram_queue[m_ram_tail++] = { first, base, clocks };
-		assert(m_ram_head != m_ram_tail);
-
-		// A coincident RAM scan waits until the first free byte slot.
+		// A periodic RAM scan during a sprite transfer delays the next
+		// byte by one clock. Finish any byte already in progress.
 		u32 const gap = (RAM_SCAN_START + RAM_SCAN_CLOCKS - first % RAM_SCAN_CLOCKS) % RAM_SCAN_CLOCKS;
-		if ((gap < clocks) && !BIT(gap, 0))
+		u32 const prefix = (gap + 1) & ~1U;
+		if (prefix < clocks)
 		{
-			m_ram_queue[m_ram_tail++] = { first + clocks, ram_scan_address(first + gap), 2 };
-			assert(m_ram_head != m_ram_tail);
+			if (prefix)
+			{
+				m_ram_queue[m_ram_tail++] = { first, base, u8(prefix) };
+				assert(m_ram_head != m_ram_tail);
+			}
+			m_ram_queue[m_ram_tail++] = { first + prefix + 1, u16(base + prefix / 2), u8(clocks - prefix) };
 		}
+		else
+		{
+			m_ram_queue[m_ram_tail++] = { first, base, clocks };
+		}
+		assert(m_ram_head != m_ram_tail);
 	}
 	return 3 + bytes * 2;
 }
@@ -400,6 +409,15 @@ void xavix_bus_device::update_external_timing()
 		set_external_demand(m_video->scanline_fetches());
 		line.tile_head = std::min(head, line.tile_count);
 	}
+}
+
+// CPU and DMA share the same tile schedule. The closing fetch of
+// column zero starts three clocks after the last column.
+u16 xavix_bus_device::tile_data_clock(u32 slot)
+{
+	constexpr u32 midpoint = xavix_video_device::FETCH_MIDPOINT;
+	u32 const column = slot < midpoint ? slot + 1 : slot;
+	return column * COLUMN_CLOCKS + (slot == midpoint ? MIDPOINT_OFFSET : 0);
 }
 
 void xavix_bus_device::set_external_demand(xavix_video_device::fetch_demand const &fetches)
@@ -450,11 +468,11 @@ void xavix_bus_device::set_external_demand(xavix_video_device::fetch_demand cons
 
 	// An isolated read sees the remaining part of the transfer in progress.
 	m_isolated_wait = (u64(residual) << 15) / std::max(occupied, m_line_clocks);
-	// Cache the ratio of occupied to free clocks in 16.16 format. Bound
-	// unmeasured loads at the largest observed CPU read stretch.
+	// Cache the ratio of occupied to free clocks in 16.16 format.
+	// Limit this estimate to twelve times the unstalled access time.
 	auto const busy_ratio = [] (u32 clocks, u32 period)
 	{
-		constexpr u32 limit = xavix_device::MAX_READ_STRETCH;
+		constexpr u32 limit = 12;
 		clocks = std::min(clocks, period * (limit - 1) / limit);
 		return (clocks << 16) / (period - clocks);
 	};
@@ -469,20 +487,10 @@ void xavix_bus_device::set_external_demand(xavix_video_device::fetch_demand cons
 	if (tiles && !has_headers && (wide || plain)
 			&& (tiles == u32(std::popcount(fetches.tile_start_mask))))
 	{
-		// The closing fetch shares the preceding column's time slot.
-		// The next row's first fetch has its own length and start time.
-		constexpr int midpoint = xavix_video_device::FETCH_MIDPOINT;
-		for (int i = 0; i < xavix_video_device::FETCH_COLUMNS; ++i)
+		for (u32 slot = 0; slot < lengths.size(); ++slot)
 		{
-			u16 const start = TILE_DATA_FIRST_CLOCK + i * COLUMN_CLOCKS;
-			u16 const length = lengths[(i < midpoint) ? i : (i + 1)];
-			if (length)
-				line.tiles[line.tile_count++] = { start, length };
-			if ((i == midpoint - 1) && lengths[midpoint])
-			{
-				u32 const gap = length ? length + STRIP_SETUP_CLOCKS : MIDPOINT_OFFSET;
-				line.tiles[line.tile_count++] = { u16(start + gap), lengths[midpoint] };
-			}
+			if (lengths[slot])
+				line.tiles[line.tile_count++] = { tile_data_clock(slot), lengths[slot] };
 		}
 	}
 	line.tile_head = 0;
@@ -561,8 +569,6 @@ u32 xavix_bus_device::service_external_requests(u64 now, std::optional<u8> dma_a
 	if (dma_access)
 		m_external.advance(m_external_slot);
 
-	// Sparse maps expose a three-clock offset at the midpoint even
-	// when the preceding column is empty.
 	for (;;)
 	{
 		u64 graphics = ~u64(0);
@@ -570,7 +576,7 @@ u32 xavix_bus_device::service_external_requests(u64 now, std::optional<u8> dma_a
 		u32 index = 0;
 		while (m_column <= xavix_video_device::FETCH_COLUMNS)
 		{
-			u64 const slot = m_grid_start + (m_column + (m_column < xavix_video_device::FETCH_MIDPOINT)) * COLUMN_CLOCKS;
+			u64 const slot = m_grid_start + tile_data_clock(m_column);
 			if (!dma_access && slot >= now)
 				break;
 			index = xavix_video_device::fetch_slot(m_column).column;
@@ -581,7 +587,7 @@ u32 xavix_bus_device::service_external_requests(u64 now, std::optional<u8> dma_a
 			}
 			if (m_graphics_address || m_graphics_commands)
 			{
-				graphics = std::max(m_graphics_ready, slot + (m_column == xavix_video_device::FETCH_MIDPOINT ? MIDPOINT_OFFSET : 0));
+				graphics = std::max(m_graphics_ready, slot);
 				address = m_graphics_commands
 						? (m_graphics_fetches[index].header_end - std::bit_width(m_graphics_commands)) & 0x07ffffff
 						: m_graphics_address;
@@ -724,7 +730,9 @@ u32 xavix_bus_device::display_wait(display_queue &line, u64 base, u64 now, u64 e
 
 		u64 const release = std::max(due, m_display_free);
 		u64 const start = std::max(release, m_display_ready);
-		if (start >= end)
+
+		// The CPU can use the bus while the next display read is still being set up.
+		if ((start >= end) || (start > now + 1))
 			break;
 
 		// A sprite can precede a tile until the next column is due.
@@ -760,13 +768,15 @@ u8 xavix_bus_device::external_wait(u64 now, u8 access_clocks, u8 clocks)
 	u32 const idle = m_external_idle;
 	u32 const isolated = m_isolated_wait;
 	u32 wait = clocks * m_external_busy_ratio;
-	u32 const limit = clocks * (xavix_device::MAX_READ_STRETCH - 1);
+	// A granted tile row can occupy the bus for 16 reads of eight
+	// clocks each, even when the CPU reads from a faster area.
+	u32 const limit = u32(std::numeric_limits<u8>::max() - clocks) << 16;
 	bool const previous = now < m_grid_start;
 	auto &line = m_display[previous ? (m_display_line ^ 1) : m_display_line];
 	if (line.tile_count || line.sprite_count)
 	{
 		u64 const base = previous ? m_grid_start - m_line_clocks : m_grid_start;
-		wait = std::min(wait + (display_wait(line, base, now, base + m_line_clocks) << 16), limit << 16);
+		wait = std::min(wait + (display_wait(line, base, now, base + m_line_clocks) << 16), limit);
 	}
 	else if (idle)
 	{
@@ -784,7 +794,7 @@ u8 xavix_bus_device::external_wait(u64 now, u8 access_clocks, u8 clocks)
 		if (priority == CPU_PRIORITY)
 			wait = std::min(wait, idle ? isolated : 2 * isolated);
 		else if (priority == VIDEO_PRIORITY)
-			wait = std::min(wait + 2 * isolated, limit << 16);
+			wait = std::min(wait + 2 * isolated, limit);
 	}
 
 	m_external_phase += wait;
@@ -1139,8 +1149,8 @@ u8 xavix_bus_device::cpu_external_access(u8 access_clocks, u8 clocks)
 		m_sprite_dma_requested = false;
 
 	m_external_idle = 0;
-	// A CPU-priority grant or the read stretch limit can interrupt
-	// a long display transfer. Preserve its remaining data clocks.
+	// A CPU-priority grant can interrupt a display transfer.
+	// Preserve its remaining data clocks.
 	u64 const grant = now + wait;
 	if (grant < m_display_free)
 	{

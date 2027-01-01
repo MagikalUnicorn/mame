@@ -25,6 +25,7 @@
 #include "xavixd.h"
 
 #include <algorithm>
+#include <limits>
 
 DEFINE_DEVICE_TYPE(XAVIX, xavix_device, "xavix", "XaviX (SSD 97 / SSD 98)")
 
@@ -135,8 +136,8 @@ offs_t xavix_device::pc_to_external(u16 pc)
 
 u32 xavix_device::execute_max_cycles() const noexcept
 {
-	// The longest original XaviX access takes ten clocks before contention.
-	return m6502_device::execute_max_cycles() * 10 * MAX_READ_STRETCH;
+	// The bus callbacks return the total clocks for each access, including waits.
+	return m6502_device::execute_max_cycles() * std::numeric_limits<u8>::max();
 }
 
 void xavix_device::dec_codebank_stack_pointer()
