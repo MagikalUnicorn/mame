@@ -29,11 +29,11 @@
 DEFINE_DEVICE_TYPE(XAVIX, xavix_device, "xavix", "XaviX (SSD 97 / SSD 98)")
 
 xavix_device::xavix_device(const machine_config &mconfig, const char *tag, device_t *owner, uint32_t clock) :
-	xavix_device(mconfig, XAVIX, tag, owner, clock, CLOCK_DIVIDER, false, true)
+	xavix_device(mconfig, XAVIX, tag, owner, clock, false, true)
 {
 }
 
-xavix_device::xavix_device(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, uint32_t clock, u8 clock_divider, bool full_bank_register_decode, bool use_separate_codebank_stack) :
+xavix_device::xavix_device(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, uint32_t clock, bool full_bank_register_decode, bool use_separate_codebank_stack) :
 	m6502_device(mconfig, type, tag, owner, clock),
 	m_data_address_mask(0x7fffff),
 	m_full_bank_register_decode(full_bank_register_decode),
@@ -41,7 +41,6 @@ xavix_device::xavix_device(const machine_config &mconfig, device_type type, cons
 	m_extbus_config("extbus", ENDIANNESS_LITTLE, 8, 24),
 	m_interrupt_vector_cb(*this),
 	m_use_separate_codebank_stack(use_separate_codebank_stack),
-	m_clock_divider(clock_divider),
 	m_bus_read_cb(*this),
 	m_bus_write_cb(*this),
 	m_write_wait_cb(*this, 0)
@@ -106,13 +105,10 @@ void xavix_device::device_start()
 		save_item(NAME(m_codebank_stack));
 		save_item(NAME(m_codebank_stack_pointer));
 	}
-	if (!m_bus_read_cb.isnull() || !m_bus_write_cb.isnull() || !m_write_wait_cb.isunset())
-		save_item(NAME(m_bus_phase));
 }
 
 void xavix_device::device_reset()
 {
-	m_bus_phase = 0;
 	if (m_use_separate_codebank_stack)
 	{
 		m_codebank_stack_pointer = CODEBANK_STACK_MASK;
@@ -140,9 +136,7 @@ offs_t xavix_device::pc_to_external(u16 pc)
 u32 xavix_device::execute_max_cycles() const noexcept
 {
 	// The longest original XaviX access takes ten clocks before contention.
-	// Allow for the fraction carried from the previous access.
-	u32 const cycles = (10 * MAX_READ_STRETCH + CLOCK_DIVIDER - 1) / CLOCK_DIVIDER;
-	return m6502_device::execute_max_cycles() * cycles;
+	return m6502_device::execute_max_cycles() * 10 * MAX_READ_STRETCH;
 }
 
 void xavix_device::dec_codebank_stack_pointer()
@@ -234,19 +228,10 @@ u8 xavix_device::finish_read(u32 address, u8 data)
 	if (m_bus_read_cb.isnull() || machine().side_effects_disabled() || access_to_be_redone_noclear())
 		return data;
 
-	u8 const wait = m_bus_read_cb(address, data);
-	if (wait)
-		add_wait_clocks(wait);
+	// The generated 6502 code already charges one cycle per access.
+	u8 const cycles = m_bus_read_cb(address, data);
+	access_after_delay(cycles - 1);
 	return data;
-}
-
-void xavix_device::add_wait_clocks(u8 clocks)
-{
-	// The opcode core counts one cycle per access. External transfers and low-bus
-	// waits share the fractional part of the next CPU cycle.
-	u32 const wait = clocks + m_bus_phase;
-	access_after_delay(wait / m_clock_divider);
-	m_bus_phase = wait % m_clock_divider;
 }
 
 // opcode reads
@@ -333,9 +318,8 @@ void xavix_device::mi_xavix::write_banked(uint32_t adr, uint8_t val)
 	if (m_base->machine().side_effects_disabled() || m_base->access_to_be_redone_noclear())
 		return;
 
-	u8 const extra = m_base->m_bus_write_cb.isnull() ? u8(wait) : m_base->m_bus_write_cb(adr, val, wait);
-	if (extra)
-		m_base->add_wait_clocks(extra);
+	if (!m_base->m_bus_write_cb.isnull())
+		m_base->access_after_delay(m_base->m_bus_write_cb(adr, val, wait) - 1);
 }
 
 void xavix_device::set_codebank(uint8_t bank)

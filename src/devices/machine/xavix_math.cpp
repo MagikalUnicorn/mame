@@ -18,6 +18,8 @@
 #include "emu.h"
 #include "xavix_math.h"
 
+#include "xavix_clock.h"
+
 #include <algorithm>
 #include <bit>
 #include <cstdlib>
@@ -30,7 +32,6 @@ DEFINE_DEVICE_TYPE(XAVIX_MATH, xavix_math_device, "xavix_math", "XaviX Math Unit
 xavix_math_device::xavix_math_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock, xavix_generation generation)
 	: device_t(mconfig, XAVIX_MATH, tag, owner, clock)
 	, m_generation(generation)
-	, m_access_clock_cb(*this, 0)
 	, m_open_bus_cb(*this, 0)
 {
 }
@@ -90,7 +91,7 @@ void xavix_math_device::device_reset()
 	m_result = 0;
 }
 
-// An original XaviX internal bus cycle takes three master clocks, or four
+// An original XaviX internal write takes three master clocks, or four
 // with a wait state.
 bool xavix_math_device::consecutive_writes(u64 clocks)
 {
@@ -124,7 +125,7 @@ void xavix_math_device::original_shift_w(u8 data)
 {
 	LOG("%s: original_shift_w %02x\n", machine().describe_context(), data);
 	u8 const distance = shift_distance(data);
-	u64 const now = m_access_clock_cb();
+	u64 const now = xavix_clock(*this).now();
 	u64 const elapsed = now - m_shift_clock;
 	if (consecutive_writes(elapsed))
 	{
@@ -238,7 +239,7 @@ void xavix_math_device::multiply()
 	{
 		// Both writes of a read-modify-write operation use the same
 		// accumulator, including the high byte fed back as an operand.
-		u64 const now = m_access_clock_cb();
+		u64 const now = xavix_clock(*this).now();
 		u64 const elapsed = now - m_multiply_clock;
 		if (consecutive_writes(elapsed))
 			accumulator = m_accumulator;

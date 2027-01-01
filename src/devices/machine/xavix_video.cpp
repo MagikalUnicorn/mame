@@ -20,8 +20,6 @@
 
 #include "xavix_ram.h"
 
-#include "cpu/m6502/xavix.h"
-
 #include "util/multibyte.h"
 
 #include <algorithm>
@@ -68,7 +66,7 @@ xavix_video_device::xavix_video_device(const machine_config &mconfig, device_typ
 	, m_irq_cb(*this)
 	, m_nmi_cb(*this)
 	, m_vblank_cb(*this)
-	, m_access_phase_cb(*this, 0)
+	, m_cpu_read_clocks_cb(*this, 1)
 	, m_sprite_dma_source_cb(*this, 0xff)
 	, m_sprite_dma_request_cb(*this)
 	, m_spriteram(*this, "spriteram")
@@ -333,6 +331,19 @@ void xavix_video_device::device_start()
 	{
 		m_sprite_row_cb.resolve();
 		save_item(NAME(m_sprite_cursor));
+		save_item(STRUCT_MEMBER(m_candidates.entries, address));
+		save_item(STRUCT_MEMBER(m_candidates.entries, index));
+		save_item(STRUCT_MEMBER(m_candidates.entries, left));
+		save_item(STRUCT_MEMBER(m_candidates.entries, width));
+		save_item(STRUCT_MEMBER(m_candidates.entries, bytes));
+		save_item(NAME(m_candidates.count));
+		save_item(NAME(m_scanner.release_quarters));
+		save_item(NAME(m_scanner.slot));
+		save_item(NAME(m_scanner.time));
+		save_item(NAME(m_scanner.earliest));
+		save_item(NAME(m_scanner.ready_quarters));
+		save_item(NAME(m_scanner.queue_slot));
+		save_item(NAME(m_scanner.cursor));
 		m_sprite_scan = std::make_unique<sprite_scan[]>(PICTURE_END_ROW);
 		save_pointer(STRUCT_MEMBER(m_sprite_scan, index), PICTURE_END_ROW);
 		save_pointer(STRUCT_MEMBER(m_sprite_scan, launch), PICTURE_END_ROW);
@@ -405,6 +416,8 @@ void xavix_video_device::device_reset()
 	if (m_sprite_scan)
 	{
 		m_sprite_cursor = 0;
+		m_candidates = {};
+		m_scanner = {};
 		for (int y = PICTURE_FIRST_ROW; y < PICTURE_END_ROW; ++y)
 			m_sprite_scan[y].count = 0;
 	}
@@ -806,7 +819,7 @@ void xavix_video_device::grant_sprite_dma(u32 bytes, u32 clocks, bool shared)
 	if (!bytes)
 	{
 		// The CPU owns this slot. Resume after it if no further request arrives.
-		m_sprite_dma_timer->adjust(clocks_to_attotime(clocks - 1 + xavix_device::CLOCK_DIVIDER + SPRITE_DMA_BYTE_CLOCKS));
+		m_sprite_dma_timer->adjust(clocks_to_attotime(clocks + SPRITE_DMA_BYTE_CLOCKS));
 		return;
 	}
 	attotime const interval = clocks_to_attotime(clocks - 1) / bytes;
@@ -844,15 +857,14 @@ TIMER_CALLBACK_MEMBER(xavix_video_device::sprite_dma_tick)
 {
 	accept_sprite_dma_read();
 
-	// The scheduler can run the next CPU access only once another
-	// complete CPU cycle fits. Allow for this before resuming free-running
-	// transfers if the CPU stops requesting the bus.
+	// A granted byte completes one clock before the next CPU access.
+	// Allow that access to claim its slot before resuming free-running DMA.
 	if (param && !sprite_dma_active())
 		m_sprite_dma_timer->adjust(attotime::never);
 	else if (param > 1)
 		m_sprite_dma_timer->set_param(param - 1);
 	else if (sprite_dma_active())
-		m_sprite_dma_timer->adjust(clocks_to_attotime(SPRITE_DMA_BYTE_CLOCKS + (param ? xavix_device::CLOCK_DIVIDER : 0)));
+		m_sprite_dma_timer->adjust(clocks_to_attotime(SPRITE_DMA_BYTE_CLOCKS + (param ? 1 : 0)));
 }
 
 void xavix_video_device::pixel_decoder_ctrl_w(u8 data)

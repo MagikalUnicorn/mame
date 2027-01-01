@@ -22,7 +22,7 @@
 #include "emu.h"
 #include "xavix_adc.h"
 
-#include "cpu/m6502/xavix_clock.h"
+#include "xavix_clock.h"
 
 #include <algorithm>
 #include <bit>
@@ -36,8 +36,7 @@ DEFINE_DEVICE_TYPE(XAVIX_ADC, xavix_adc_device, "xavix_adc", "XaviX ADC")
 xavix_adc_device::xavix_adc_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock, xavix_generation generation)
 	: device_t(mconfig, XAVIX_ADC, tag, owner, clock)
 	, device_sound_interface(mconfig, *this)
-	, m_wait_cb(*this, 0)
-	, m_access_phase_cb(*this, 0)
+	, m_wait_cb(*this)
 	, m_irq_cb(*this)
 	, m_input_cb(*this, 0xff)
 	, m_generation(generation)
@@ -84,6 +83,7 @@ void xavix_adc_device::device_start()
 	}
 	if (m_generation == xavix_generation::ORIGINAL)
 	{
+		m_wait_cb.resolve_safe(false);
 		save_item(NAME(m_original_completion_clock));
 		save_item(NAME(m_original_phase));
 	}
@@ -164,21 +164,20 @@ void xavix_adc_device::begin_step()
 
 // Original XaviX clocks the converter from the selected divider tap.
 
-xavix_adc_device::access_time xavix_adc_device::original_access_clocks()
+xavix_adc_device::access_time xavix_adc_device::original_access_clocks(read_or_write access)
 {
 	u64 const now = xavix_clock(*this).now();
 	// DMA can also access these registers, outside a CPU cycle.
 	if (!machine().scheduler().currently_executing())
 		return { now, now };
 
-	u64 const begin = now + m_access_phase_cb();
-	return { begin, begin + m_wait_cb() };
+	return { now, now + (m_wait_cb(access) ? 1 : 0) };
 }
 
 void xavix_adc_device::synchronize_result()
 {
 	if (m_original_completion_clock)
-		check_original_completion(original_access_clocks().end);
+		check_original_completion(original_access_clocks(read_or_write::READ).end);
 }
 
 void xavix_adc_device::original_ctrl_w(u8 data)
@@ -186,7 +185,7 @@ void xavix_adc_device::original_ctrl_w(u8 data)
 	LOG("%s: ctrl_w %02x\n", machine().describe_context(), data);
 	// Start tests BUSY before the forced wait. The divider resets on the
 	// later edge, even if the previous conversion was still busy.
-	access_time const access = original_access_clocks();
+	access_time const access = original_access_clocks(read_or_write::WRITE);
 	bool const busy = access.begin < m_original_completion_clock;
 	synchronize_original(access.end);
 	if (BIT(data, 6))
@@ -199,7 +198,7 @@ void xavix_adc_device::original_ctrl_w(u8 data)
 void xavix_adc_device::original_rate_select_w(u8 data)
 {
 	LOG("%s: rate_select_w %02x\n", machine().describe_context(), data);
-	synchronize_original(original_access_clocks().end);
+	synchronize_original(original_access_clocks(read_or_write::WRITE).end);
 	u8 const previous = std::exchange(m_rate_select, data & 0x07);
 	if (m_countdown && m_rate_select != previous)
 		change_original_rate(previous);
@@ -314,8 +313,6 @@ void xavix_adc_device::synchronize_original(u64 now)
 
 void xavix_adc_device::schedule_original_timer()
 {
-	// The scheduler advances in whole CPU cycles. Register accesses also
-	// check the exact master clock within the current cycle.
 	if (m_result_pending)
 	{
 		m_conversion_timer->adjust(clocks_to_attotime(m_last_update_ticks + 1) - machine().time());
@@ -325,15 +322,7 @@ void xavix_adc_device::schedule_original_timer()
 	u64 const when = m_request_pending
 			? m_last_update_ticks + original_half_period(m_rate_select) - m_original_phase
 			: m_original_completion_clock;
-	if (when)
-	{
-		xavix_clock const master(*this);
-		m_conversion_timer->adjust(master.cpu_cycle_delay(when - master.now()));
-	}
-	else
-	{
-		m_conversion_timer->adjust(attotime::never);
-	}
+	m_conversion_timer->adjust(when ? clocks_to_attotime(when) - machine().time() : attotime::never);
 }
 
 // XaviX2000 and SuperXaviX latch requests separately from the conversion counter.

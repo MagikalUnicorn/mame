@@ -8,7 +8,6 @@
 #pragma once
 
 #include "m6502.h"
-#include "xavix_clock.h"
 
 #include <utility>
 
@@ -19,7 +18,6 @@ public:
 		AS_EXTERNAL_BUS = 6
 	};
 
-	static constexpr u32 CLOCK_DIVIDER = xavix_clock::ORIGINAL_CPU_DIVIDER;
 	static constexpr u32 MAX_READ_STRETCH = 12;
 
 	xavix_device(const machine_config &mconfig, const char *tag, device_t *owner, uint32_t clock);
@@ -33,7 +31,6 @@ public:
 	template <typename... T> void set_interrupt_vector_callback(T &&... args) { m_interrupt_vector_cb.set(std::forward<T>(args)...); }
 	template <typename... T> void set_bus_read_callback(T &&... args) { m_bus_read_cb.set(std::forward<T>(args)...); }
 	template <typename... T> void set_bus_write_callback(T &&... args) { m_bus_write_cb.set(std::forward<T>(args)...); }
-	u8 bus_phase() const { return m_bus_phase; }
 	auto write_wait_callback() { return m_write_wait_cb.bind(); }
 	void set_data_address_mask(u32 mask) { m_data_address_mask = mask; }
 
@@ -69,7 +66,7 @@ protected:
 	u32 m_data_address_mask;
 	bool m_full_bank_register_decode;
 
-	xavix_device(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, uint32_t clock, u8 clock_divider, bool full_bank_register_decode, bool use_separate_codebank_stack);
+	xavix_device(const machine_config &mconfig, device_type type, const char *tag, device_t *owner, uint32_t clock, bool full_bank_register_decode, bool use_separate_codebank_stack);
 
 	uint32_t code_address(uint16_t adr) { return adr | (m_codebank << 16); }
 
@@ -246,7 +243,6 @@ private:
 	void read_call_idle();
 	void read_return_idle();
 	u8 finish_read(u32 address, u8 data);
-	void add_wait_clocks(u8 clocks);
 
 	// Original XaviX software can change S independently of the return bank.
 	// CALLF, BRK, IRQ and NMI share a 16-entry circular code bank stack.
@@ -254,13 +250,11 @@ private:
 	u8 m_codebank_stack[CODEBANK_STACK_MASK + 1];
 	u8 m_codebank_stack_pointer;
 
-	u8 const m_clock_divider;
-	// Bus callbacks return extra master clocks, including any wait sampled
-	// before a write. Reads can replace the sampled byte.
+	// Bus callbacks return the full access duration in CPU cycles.
+	// Reads can replace the sampled byte.
 	device_delegate<u8 (u32 address, u8 &data)> m_bus_read_cb;
 	device_delegate<u8 (u32 address, u8 data, bool wait)> m_bus_write_cb;
 	devcb_read_line m_write_wait_cb;
-	u8 m_bus_phase;
 };
 
 DECLARE_DEVICE_TYPE(XAVIX, xavix_device)

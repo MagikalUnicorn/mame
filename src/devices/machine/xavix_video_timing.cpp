@@ -17,7 +17,7 @@
 #include "emu.h"
 #include "xavix_video.h"
 
-#include "cpu/m6502/xavix_clock.h"
+#include "xavix_clock.h"
 
 #include "util/multibyte.h"
 
@@ -290,18 +290,13 @@ void xavix_video_device::advance_counters(counter_config const &config, video_co
 
 void xavix_video_device::sync_video_counters(read_or_write access, bool notify_irq)
 {
-	// On original XaviX, bus waits can leave the CPU between whole
-	// cycles. Reads sample the arena flags on the last clock of the cycle.
+	// Original XaviX samples arena flags on the last clock of a CPU read.
 	// SuperXaviX compares the old register values on the clock of a write.
 	u64 ticks = xavix_clock(*this).now();
 	if (machine().scheduler().currently_executing())
 	{
-		if (type() == XAVIX_VIDEO)
-		{
-			ticks += m_access_phase_cb();
-			if (access == read_or_write::READ)
-				ticks += xavix_clock::ORIGINAL_CPU_DIVIDER - 1;
-		}
+		if (type() == XAVIX_VIDEO && access == read_or_write::READ)
+			ticks += m_cpu_read_clocks_cb() - 1;
 		else if (type() == SUPERXAVIX_VIDEO && access == read_or_write::WRITE)
 			++ticks;
 	}
@@ -405,10 +400,7 @@ xavix_video_device::picture_event_delays xavix_video_device::predict_picture_del
 		{
 			if (advance_arena(config, counters, arena, interval))
 			{
-				// Deliver the interrupt on the first CPU cycle at or after the comparison.
-				u64 const edge = now + elapsed + interval;
-				attotime const deadline = type() == XAVIX_VIDEO ? xavix_clock(*this).cpu_cycle_delay(edge) : clocks_to_attotime(edge);
-				result.arena = deadline - machine().time();
+				result.arena = clocks_to_attotime(now + elapsed + interval) - machine().time();
 				events &= ~PREDICT_ARENA;
 				if (!events)
 					return result;
@@ -587,9 +579,8 @@ void xavix_video_device::raise_vblank_nmi()
 
 u8 xavix_video_device::video_ctrl_r()
 {
-	// Bits 7 and 6 report pending vertical and raster interrupts;
-	// bits 5 and 4 enable the respective sources. Bits 3-0 read as zero.
-
+	// Bits 7 and 6 report pending vertical and raster interrupts.
+	// Bits 5 and 4 enable the respective sources. Bits 3-0 read as zero.
 	if (!machine().side_effects_disabled())
 		LOGMASKED(LOG_IRQ, "%s: display control latch %02x\n", machine().describe_context(), m_video_ctrl);
 	return m_video_ctrl;
@@ -700,11 +691,12 @@ void xavix_video_device::schedule_raster_irq(raster_irq_reason)
 		delay = screen().time_until_pos(row) + clocks_to_attotime((m_raster_irq_x[0] - xoffset) * PICTURE_PIXEL_CLOCKS);
 		if (delay > screen().frame_period())
 			delay -= screen().frame_period();
+
+		// Align the screen comparison with CPU accesses on the same master clock.
 		if (type() == XAVIX_VIDEO)
 		{
-			xavix_clock const master(*this);
-			u64 const edge = master.rounded_master_clocks(machine().time() + delay);
-			delay = master.cpu_cycle_delay(edge) - machine().time();
+			u64 const edge = xavix_clock(*this).rounded_master_clocks(machine().time() + delay);
+			delay = clocks_to_attotime(edge) - machine().time();
 		}
 	}
 	m_raster_irq_timer->adjust(delay, m_raster_irq_y[0]);

@@ -17,6 +17,7 @@ class xavix_adc_device : public device_t, public device_sound_interface
 public:
 	xavix_adc_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock, xavix_generation generation = xavix_generation::SUPER_XAVIX);
 
+	template <typename... T> void set_wait_callback(T &&... args) { m_wait_cb.set(std::forward<T>(args)...); }
 	template <typename... T> void set_update_callback(T &&... args) { m_update_cb.set(std::forward<T>(args)...); }
 
 	void set_audio_channel(u8 channel) { set_audio_input(0, channel); }
@@ -27,8 +28,6 @@ public:
 		if (m_audio_input_count <= input)
 			m_audio_input_count = input + 1;
 	}
-	auto wait_callback() { return m_wait_cb.bind(); }
-	auto access_phase_callback() { return m_access_phase_cb.bind(); }
 	auto irq_callback() { return m_irq_cb.bind(); }
 
 	template <u32 Channel> auto input_callback() { return m_input_cb[Channel].bind(); }
@@ -74,7 +73,7 @@ private:
 	void update_irq();
 
 	// Original XaviX
-	access_time original_access_clocks();
+	access_time original_access_clocks(read_or_write access);
 	void original_ctrl_w(u8 data);
 	void original_rate_select_w(u8 data);
 	void start_original(bool busy);
@@ -96,8 +95,7 @@ private:
 	void synchronize(u64 now, bool notify_irq = true);
 	void schedule_conversion();
 
-	devcb_read_line m_wait_cb;
-	devcb_read8 m_access_phase_cb;
+	device_delegate<bool (read_or_write)> m_wait_cb;
 	devcb_write_line m_irq_cb;
 	devcb_read8::array<8> m_input_cb;
 

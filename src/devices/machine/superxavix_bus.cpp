@@ -12,12 +12,12 @@
 #include "emu.h"
 #include "xavix_bus.h"
 
+#include "xavix_clock.h"
 #include "xavix_dma.h"
 #include "xavix_plotter.h"
 #include "xavix_sound.h"
 
 #include "cpu/m6502/xavix_bus_timing.h"
-#include "cpu/m6502/xavix_clock.h"
 
 #include <algorithm>
 #include <limits>

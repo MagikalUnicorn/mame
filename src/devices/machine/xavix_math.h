@@ -13,7 +13,6 @@ class xavix_math_device : public device_t
 public:
 	xavix_math_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock, xavix_generation generation = xavix_generation::SUPER_XAVIX);
 
-	auto access_clock_callback() { return m_access_clock_cb.bind(); }
 	auto open_bus_callback() { return m_open_bus_cb.bind(); }
 	void map(address_map &map) ATTR_COLD;
 
@@ -43,7 +42,6 @@ private:
 	void multiply();
 
 	xavix_generation const m_generation;
-	devcb_read64 m_access_clock_cb;
 	devcb_read8 m_open_bus_cb;
 
 	u64 m_shift_clock;

@@ -27,6 +27,7 @@ public:
 
 	template <typename... T> void set_source_update_callback(T &&... args) { m_source_update_cb.set(std::forward<T>(args)...); }
 	auto open_bus_callback() { return m_open_bus_cb.bind(); }
+	auto fast_read_callback() { return m_fast_read_cb.bind(); }
 	auto irq_callback() { return m_irq_cb.bind(); }
 	void map(address_map &map) ATTR_COLD;
 	s16 interrupt_vector_r(int source, int low_byte);
@@ -45,8 +46,8 @@ private:
 
 	u8 irq_source_r();
 	void irq_source_w(u8 data);
-	u8 vector_enable_r();
-	void vector_enable_w(u8 data);
+	u8 vector_control_r();
+	void vector_control_w(u8 data);
 	u8 nmi_vector_lo_r();
 	void nmi_vector_lo_w(u8 data);
 	u8 nmi_vector_hi_r();
@@ -58,6 +59,7 @@ private:
 
 	device_delegate<void ()> m_source_update_cb;
 	devcb_write_line m_irq_cb;
+	devcb_write_line m_fast_read_cb;
 	devcb_read8 m_open_bus_cb;
 	xavix_generation const m_generation;
 	emu_timer *m_irq_timer;

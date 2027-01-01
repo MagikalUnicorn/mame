@@ -99,16 +99,18 @@ public:
 	auto external_access_clocks_callback() { return m_external_access_clocks_cb.bind(); }
 	auto graphics_read_callback() { return m_graphics_read_cb.bind(); }
 
-	int cpu_wait_r() const
+	void fast_read_w(int state) { m_fast_read = state; }
+	u8 cpu_read_clocks() const { return m_fast_read ? 2 : NORMAL_ACCESS_CLOCKS; }
+
+	bool cpu_wait(read_or_write access) const
 	{
-		// Bit 1 forces a wait even when idle. With bit 0 alone the current
-		// priority slot determines which requester waits.
-		return BIT(m_internal.control, 1) || (!BIT(m_internal.control, 0) && m_video->sprite_dma_active());
+		// A fast read fits in a shared two-clock sprite slot.
+		return BIT(m_internal.control, 1)
+			|| (!BIT(m_internal.control, 0) && (access == read_or_write::WRITE || !m_fast_read) && m_video->sprite_dma_active());
 	}
 	// Writes sample the wait input before they can start DMA.
-	u8 cpu_internal_access(bool forced_wait);
-	u8 cpu_external_access(u8 access_clocks);
-	void before_cpu_access(u8 clocks);
+	u8 cpu_access(u8 external_clocks, read_or_write access, bool write_wait = false);
+	void before_external_access(u8 access_clocks);
 	u32 dma_read_clocks(offs_t source, bool start);
 	u8 dma_completion_clocks(offs_t source);
 	u16 idle_ram_address();
@@ -128,21 +130,18 @@ protected:
 	virtual void external_arbiter_ctrl_w(u8 data) override;
 
 private:
+	static constexpr u8 NORMAL_ACCESS_CLOCKS = 3;
 	static constexpr u32 RAM_SCAN_CLOCKS = 168;
 	// The first tile grant is 36 clocks into the scan modulo 42 on NTSC.
 	// Only the relative phase is known. Use the earliest matching scan.
 	static constexpr u32 RAM_SCAN_START = 16;
-	static constexpr u32 DISPLAY_FETCH_CLOCKS = (xavix_video_device::FETCH_COLUMNS + 1) * COLUMN_CLOCKS;
 	static constexpr u32 TILEMAP_FIRST_CLOCK = COLUMN_CLOCKS - xavix_video_device::PICTURE_PIXEL_CLOCKS;
 	static constexpr u32 TILE_DATA_FIRST_CLOCK = COLUMN_CLOCKS + xavix_video_device::PICTURE_PIXEL_CLOCKS + 1;
+	static constexpr u32 MIDPOINT_OFFSET = 3;
 	static constexpr u32 STRIP_SETUP_CLOCKS = 5;
+	static constexpr u32 SPRITE_SETUP_CLOCKS = 4;
 	static constexpr u8 LOW_READ_CLOCKS = 4;
 	static constexpr u8 MIN_WAIT_READ_CLOCKS = 6;
-
-	// RAM loops give these extra master clocks per 910
-	// internal accesses for zero to six planes at each tile spacing.
-	static constexpr std::array<u8, 7> TILE8_WAIT_CLOCKS = { 0, 33, 36, 39, 49, 89, 96 };
-	static constexpr std::array<u8, 7> TILE16_WAIT_CLOCKS = { 0, 13, 17, 30, 37, 45, 49 };
 
 	struct sound_access
 	{
@@ -158,17 +157,36 @@ private:
 		u8 length;
 	};
 
+	struct display_read
+	{
+		u16 start;
+		u16 clocks;
+	};
+
+	struct display_queue
+	{
+		std::array<display_read, xavix_video_device::FETCH_COLUMNS + 1> tiles;
+		std::array<display_read, 256> sprites;
+		u8 tile_head;
+		u8 tile_count;
+		u8 sprite_head;
+		u8 sprite_count;
+		bool scanning;
+	};
+
+	// DMA always uses the full two-clock turnaround. Zero denotes an internal read.
+	static constexpr u8 clocks_with_turnaround(u8 access) { return access ? access + 2 : 0; }
 	static u16 ram_scan_address(u64 clock);
 	void set_bus_demand(xavix_video_device::fetch_demand const &fetches);
-	void set_internal_demand(xavix_video_device::fetch_demand const &fetches);
 	void set_external_demand(xavix_video_device::fetch_demand const &fetches);
 	TIMER_CALLBACK_MEMBER(bus_scanline);
-	bool dma_pending() const;
-	u8 arbitrate_dma(u8 cpu_clocks, u8 phase, bool cpu_first);
-	u8 arbitrate_sprite_dma(u8 cpu_clocks, u8 wait, bool cpu_first, bool forced_wait);
-	u8 external_wait(u8 access_clocks, u32 idle);
+	u8 arbitrate_dma(u8 cpu_clocks, bool cpu_first);
+	u8 cpu_external_access(u8 access_clocks, u8 clocks);
+	u8 arbitrate_sprite_dma(u8 clocks, u8 wait, bool cpu_first, bool forced_wait, bool external);
+	u32 display_wait(u64 now);
+	void end_scan();
+	u8 external_wait(u64 now, u8 access_clocks, u8 clocks);
 	u32 service_external_requests(u64 now, std::optional<u8> dma_access = {}, u8 launch = 0);
-	void set_cpu_origin(u64 master_clock, u64 cpu_cycles);
 	u64 cpu_access_clock() const;
 	int tilemap_slot(u64 clock, u32 width) const;
 	void advance_column();
@@ -201,27 +219,24 @@ private:
 	bool m_sample_sound;
 	u8 m_sample_byte;
 	u64 m_cpu_origin;
-	u8 m_ram_scan_phase;
-	u32 m_tilemap_slot_mask;
+	bool m_fast_read;
+	xavix_video_device::tilemap_slots m_tilemap_planes;
+	u8 m_max_tilemap_planes;
 	// At least 14 clocks between rows, at most one delayed RAM scan
 	// per 168 clocks, plus the four entries in flight at blanking.
 	std::array<ram_read, 256> m_ram_queue;
 	u8 m_ram_head;
 	u8 m_ram_tail;
-	u32 m_tilemap_wait;
 	u32 m_isolated_wait;
-	u32 m_display_busy_ratio;
-	u32 m_blanking_busy_ratio;
-	u32 m_internal_phase;
+	u32 m_external_busy_ratio;
+	std::array<display_queue, 2> m_display;
+	u8 m_display_line;
+	u64 m_display_free;
+	u64 m_display_ready;
 	u32 m_external_phase;
 	u32 m_row_clocks;
-	u32 m_tile_fetch_mask;
-	u8 m_tile_wrap_clock;
 	u32 m_row_bytes;
-	bool m_wide_map_with_sprites;
 	u32 m_external_idle;
-	u8 m_cpu_read_clocks;
-	u8 m_cpu_wait_clocks;
 	bool m_first_dma_byte;
 	u8 m_low_dma_irq_clocks;
 	u8 m_sprite_dma_phase;
@@ -233,6 +248,15 @@ class xavix2000_bus_device : public xavix_bus_device_base
 {
 public:
 	xavix2000_bus_device(const machine_config &mconfig, const char *tag, device_t *owner, u32 clock);
+
+	u8 cpu_read_cycles(u8 clocks);
+
+protected:
+	virtual void device_start() override ATTR_COLD;
+	virtual void device_reset() override ATTR_COLD;
+
+private:
+	u8 m_read_phase;
 };
 
 class superxavix_bus_device : public xavix_bus_device_base

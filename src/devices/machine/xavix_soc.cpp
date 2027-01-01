@@ -24,6 +24,7 @@
 #include "xavix_soc.h"
 
 #include "xavix_bus.h"
+#include "xavix_clock.h"
 #include "xavix_dma.h"
 #include "xavix_intc.h"
 #include "xavix_math.h"
@@ -236,15 +237,16 @@ void xavix_soc_device::device_add_mconfig(machine_config &config)
 {
 	XAVIX_BUS(config, m_bus, DERIVED_CLOCK(1, 1));
 
-	XAVIX(config, m_maincpu, DERIVED_CLOCK(1, xavix_device::CLOCK_DIVIDER));
+	XAVIX(config, m_maincpu, DERIVED_CLOCK(1, 1));
 	m_maincpu->set_addrmap(AS_PROGRAM, *this, &xavix_soc_device::legacy_program_map);
 	m_maincpu->set_bus_read_callback(*this, FUNC(xavix_soc_device::cpu_bus_read));
 	m_maincpu->set_bus_write_callback(*this, FUNC(xavix_soc_device::cpu_bus_write));
-	m_maincpu->write_wait_callback().set(m_bus, FUNC(xavix_bus_device::cpu_wait_r));
+	m_maincpu->write_wait_callback().set([this] () -> int { return m_bus->cpu_wait(read_or_write::WRITE); });
 
 	XAVIX_VIDEO(config, m_video, DERIVED_CLOCK(1, 1));
 	m_video->set_tilemap_demand_callback(m_bus, FUNC(xavix_bus_device::update_bus_demand));
 	m_video->set_sprite_row_callback(m_bus, FUNC(xavix_bus_device::request_sprite_row));
+	m_video->cpu_read_clocks_callback().set(m_bus, FUNC(xavix_bus_device::cpu_read_clocks));
 	m_video->sprite_dma_source_callback().set([this] (offs_t offset) -> u8
 	{
 		m_bus->sprite_dma_access();
@@ -257,17 +259,14 @@ void xavix_soc_device::device_add_mconfig(machine_config &config)
 	m_bus->graphics_read_callback().set(*this, FUNC(xavix_soc_device::read_external_data));
 	m_bus->external_access_clocks_callback().set(FUNC(xavix_soc_device::external_access_clocks));
 
-	// Bus waits can leave the next CPU access partway through a cycle.
-	m_video->access_phase_callback().set(m_maincpu, FUNC(xavix_device::bus_phase));
-	m_timer->access_phase_callback().set(m_maincpu, FUNC(xavix_device::bus_phase));
-	m_adc->access_phase_callback().set(m_maincpu, FUNC(xavix_device::bus_phase));
-	m_adc->wait_callback().set(m_bus, FUNC(xavix_bus_device::cpu_wait_r));
+	m_adc->set_wait_callback(m_bus, FUNC(xavix_bus_device::cpu_wait));
 
-	m_math->access_clock_callback().set([this] () { return xavix_clock(*this).now() + m_maincpu->bus_phase(); });
+	m_math->set_clock(DERIVED_CLOCK(1, 1));
 	m_math->open_bus_callback().set(*this, FUNC(xavix_soc_device::cpu_open_bus_r));
 
 	m_intc->set_source_update_callback(m_adc, FUNC(xavix_adc_device::synchronize_result));
 	m_intc->open_bus_callback().set(*this, FUNC(xavix_soc_device::cpu_open_bus_r));
+	m_intc->fast_read_callback().set(m_bus, FUNC(xavix_bus_device::fast_read_w));
 
 	m_sound->sample_read_callback().set(FUNC(xavix_soc_device::sound_data_r));
 
@@ -728,19 +727,19 @@ u8 xavix_soc_device::cpu_open_bus_r()
 	return m_cpu_data;
 }
 
-u8 xavix_soc_device::sample_external_data(u8 clocks, u8 data)
+u8 xavix_soc_device::sample_external_data(u8 access, u8 data)
 {
-	// At setting 2 (four master clocks), original XaviX samples the previous
+	// At setting 2, original XaviX samples the previous
 	// external byte before latching the requested one.
 	u8 const previous = std::exchange(m_external_data, data);
-	return clocks == 4 ? previous : data;
+	return access == 2 ? previous : data;
 }
 
 u8 xavix_soc_device::dma_source_r(offs_t address)
 {
-	u8 const clocks = xavix_bus_timing::clocks_with_turnaround(external_access_clocks(address));
-	if (clocks)
-		return sample_external_data(clocks, read_external_data(address));
+	u8 const access = external_access_clocks(address);
+	if (access)
+		return sample_external_data(access, read_external_data(address));
 
 	// Low-bus sources sample the external data bus, even when the CPU
 	// would read internal RAM or the arithmetic registers.
@@ -844,12 +843,11 @@ u8 xavix_soc_device::sound_data_r(offs_t address)
 u8 xavix_soc_device::cpu_bus_read(u32 address, u8 &data)
 {
 	u8 const access = external_access_clocks(address);
-	u8 const clocks = xavix_bus_timing::clocks_with_turnaround(access);
-	if (clocks)
+	if (access)
 	{
 		if (m_dma->active())
-			m_bus->before_cpu_access(clocks);
-		data = sample_external_data(clocks, data);
+			m_bus->before_external_access(access);
+		data = sample_external_data(access, data);
 	}
 	else if ((u16(address) >= 0x6000) && (u16(address) < 0x6ffc))
 	{
@@ -859,7 +857,7 @@ u8 xavix_soc_device::cpu_bus_read(u32 address, u8 &data)
 	// Undriven register bits retain the preceding CPU byte, including the
 	// dummy read during an indexed page crossing.
 	m_cpu_data = data;
-	return access ? m_bus->cpu_external_access(access) : m_bus->cpu_internal_access(m_bus->cpu_wait_r());
+	return m_bus->cpu_access(access, read_or_write::READ);
 }
 
 u8 xavix2000_soc_device::cpu_bus_read(u32 address, u8 &)
@@ -868,8 +866,7 @@ u8 xavix2000_soc_device::cpu_bus_read(u32 address, u8 &)
 	// TODO: Measure XaviX2000 writes on hardware. With $7901 = $05, repeating STAPB to area B
 	// and two NOPs from internal RAM takes 12 master clocks per sequence if the CPU can
 	// continue during the write, or 15 if it waits for completion.
-	u8 const clocks = external_access_clocks(address);
-	return clocks > xavix2000_device::CLOCK_DIVIDER ? clocks - xavix2000_device::CLOCK_DIVIDER : 0;
+	return m_bus->cpu_read_cycles(external_access_clocks(address));
 }
 
 u8 xavix_soc_device::cpu_bus_write(u32 address, u8 data, bool wait)
@@ -878,12 +875,12 @@ u8 xavix_soc_device::cpu_bus_write(u32 address, u8 data, bool wait)
 	if (access)
 	{
 		if (m_dma->active())
-			m_bus->before_cpu_access(xavix_bus_timing::clocks_with_turnaround(access));
-		// An external write drives the byte sampled by the next four-clock read.
+			m_bus->before_external_access(access);
+		// An external write drives the byte sampled by the next read at setting 2.
 		m_external_data = data;
 	}
 	m_cpu_data = data;
-	return access ? m_bus->cpu_external_access(access) : m_bus->cpu_internal_access(wait);
+	return m_bus->cpu_access(access, read_or_write::WRITE, wait);
 }
 
 //-------------------------------------------------

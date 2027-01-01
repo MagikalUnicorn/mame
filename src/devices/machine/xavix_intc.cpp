@@ -7,16 +7,17 @@
     IRQ/NMI vector registers used during interrupt entry. Pending sources
     are acknowledged by their owning peripherals.
 
+    Bit 0 of $7ff9 selects the programmable vectors. On original XaviX,
+    bit 1 shortens CPU reads but floats on readback.
+
     TODO:
-    - Check the unused vector enable and IRQ summary bits on XaviX2000.
+    - Check readback of bits 1-7 of $7ff9 and the low two IRQ summary bits on XaviX2000.
       They float on original XaviX and read as zero on SuperXaviX.
 
 ***************************************************************************/
 
 #include "emu.h"
 #include "xavix_intc.h"
-
-#include "cpu/m6502/xavix.h"
 
 #define LOG_IRQ (1U << 1)
 #define VERBOSE 0
@@ -28,6 +29,7 @@ xavix_intc_device::xavix_intc_device(const machine_config &mconfig, const char *
 	: device_t(mconfig, XAVIX_INTC, tag, owner, clock)
 	, m_source_update_cb(*this)
 	, m_irq_cb(*this)
+	, m_fast_read_cb(*this)
 	, m_open_bus_cb(*this, 0)
 	, m_generation(generation)
 	, m_irq_timer(nullptr)
@@ -37,7 +39,7 @@ xavix_intc_device::xavix_intc_device(const machine_config &mconfig, const char *
 
 void xavix_intc_device::map(address_map &map)
 {
-	map(0x00, 0x00).rw(FUNC(xavix_intc_device::vector_enable_r), FUNC(xavix_intc_device::vector_enable_w));
+	map(0x00, 0x00).rw(FUNC(xavix_intc_device::vector_control_r), FUNC(xavix_intc_device::vector_control_w));
 	map(0x01, 0x01).rw(FUNC(xavix_intc_device::nmi_vector_lo_r), FUNC(xavix_intc_device::nmi_vector_lo_w)); // popira needs readback when paused with some serial EEPROM cartridges
 	map(0x02, 0x02).rw(FUNC(xavix_intc_device::nmi_vector_hi_r), FUNC(xavix_intc_device::nmi_vector_hi_w));
 	map(0x03, 0x03).rw(FUNC(xavix_intc_device::irq_source_r), FUNC(xavix_intc_device::irq_source_w));
@@ -80,15 +82,16 @@ void xavix_intc_device::set_source(u8 mask, int state, u64 elapsed_clocks)
 
 	if (m_irq_timer)
 	{
-		// A rollover at least two master clocks before this CPU boundary
-		// can be sampled now, even if another source is waiting.
-		bool const ready = elapsed_clocks >= 2;
+		// Original XaviX can sample an interrupt two master clocks after
+		// the request. A timer rollover may have occurred before this update.
+		constexpr u8 IRQ_DELAY = 2;
+		bool const ready = elapsed_clocks >= IRQ_DELAY;
 		if (was_active == (m_irq_source != 0) && !(ready && m_irq_timer->enabled()))
 			return;
 
 		if (m_irq_source && !ready)
 		{
-			m_irq_timer->adjust(attotime::from_ticks(1, clock() / xavix_device::CLOCK_DIVIDER));
+			m_irq_timer->adjust(clocks_to_attotime(IRQ_DELAY - elapsed_clocks));
 			return;
 		}
 		if (m_irq_timer->enabled())
@@ -142,15 +145,16 @@ void xavix_intc_device::irq_source_w(u8 data)
 	LOGMASKED(LOG_IRQ, "%s: irq_source_w %02x\n", machine().describe_context(), data);
 }
 
-u8 xavix_intc_device::vector_enable_r()
+u8 xavix_intc_device::vector_control_r()
 {
 	return m_vector_enable | (m_open_bus_cb() & 0xfe);
 }
 
-void xavix_intc_device::vector_enable_w(u8 data)
+void xavix_intc_device::vector_control_w(u8 data)
 {
-	LOG("%s: vector_enable_w %02x\n", machine().describe_context(), data);
+	LOG("%s: vector_control_w %02x\n", machine().describe_context(), data);
 	m_vector_enable = data & 0x01;
+	m_fast_read_cb(BIT(data, 1));
 }
 
 u8 xavix_intc_device::nmi_vector_lo_r()

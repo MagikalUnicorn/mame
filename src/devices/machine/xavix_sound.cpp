@@ -20,9 +20,8 @@
 #include "emu.h"
 #include "xavix_sound.h"
 
+#include "xavix_clock.h"
 #include "xavix_ram.h"
-
-#include "cpu/m6502/xavix_clock.h"
 
 #include <algorithm>
 #include <functional>
@@ -1423,12 +1422,7 @@ void xavix_sound_device::reschedule_tempo_timers(u8 timer_mask)
 			+ (short_control_slot() ? 0 : u64(m_voice[index].tempo_counter) / step) * scan_phases;
 		u64 const deadline = m_next_phase + phases * (m_rate_divider + 1);
 
-		// On original XaviX, wake on a CPU cycle boundary so a borrow
-		// cannot overtake the preceding write to the enable register.
-		if (m_generation == xavix_generation::ORIGINAL && !short_control_slot())
-			m_tempo_timer[index]->adjust(xavix_clock(*this).cpu_cycle_delay(deadline - current_clock()), index);
-		else
-			m_tempo_timer[index]->adjust(clocks_to_attotime(deadline) - machine().time(), index);
+		m_tempo_timer[index]->adjust(clocks_to_attotime(deadline) - machine().time(), index);
 	}
 }
 

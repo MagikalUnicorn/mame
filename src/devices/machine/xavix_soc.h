@@ -205,7 +205,7 @@ protected:
 private:
 	u8 idle_bus_r();
 	u8 cpu_open_bus_r();
-	u8 sample_external_data(u8 clocks, u8 data);
+	u8 sample_external_data(u8 access, u8 data);
 	u8 dma_source_r(offs_t address);
 	u8 sound_data_r(offs_t address);
 	u8 cpu_bus_read(u32 address, u8 &data);

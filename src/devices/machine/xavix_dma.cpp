@@ -26,7 +26,7 @@
 #include "emu.h"
 #include "xavix_dma.h"
 
-#include "cpu/m6502/xavix_clock.h"
+#include "xavix_clock.h"
 
 #include "util/multibyte.h"
 
@@ -346,12 +346,11 @@ void xavix_dma_device::schedule_transfer(bool start)
 	if (!m_transfer_timer || m_external_release || m_transfer_timer->enabled() || !BIT(m_ctrl, 0) || !get_u16le(m_len.data()))
 		return;
 
-	// A read carries the following write delay in half-rate ticks.
-	// Keep fixed phases on half-rate edges for coincident CPU accesses.
+	// Schedule reads on the original master clock or the XaviX2000 CPU clock.
 	if (m_generation == xavix_generation::ORIGINAL)
 		m_transfer_timer->adjust(clocks_to_attotime(m_read_clocks_cb(source_address(), start)), 1);
 	else
-		m_transfer_timer->adjust(attotime::from_ticks(2, clock() / 2), 2);
+		m_transfer_timer->adjust(attotime::from_ticks(2, clock() / 2), 1);
 }
 
 void xavix_dma_device::complete_transfer(bool acknowledge)
@@ -405,7 +404,7 @@ TIMER_CALLBACK_MEMBER(xavix_dma_device::transfer_tick)
 		put_u16le(m_len.data(), remaining);
 		if (remaining || (m_generation == xavix_generation::XAVIX_2000))
 		{
-			m_transfer_timer->adjust(attotime::from_ticks(param, clock() / 2));
+			m_transfer_timer->adjust(m_generation == xavix_generation::ORIGINAL ? clocks_to_attotime(2) : attotime::from_ticks(2, clock() / 2));
 			if (!remaining)
 				complete_transfer();
 			return;
