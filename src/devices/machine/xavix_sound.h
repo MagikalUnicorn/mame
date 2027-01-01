@@ -31,6 +31,7 @@ public:
 	template <typename T> void set_host_space(T &&tag, int spacenum) { m_host_space.set_tag(std::forward<T>(tag), spacenum); }
 
 	void synchronize();
+	bool descriptor_read(u64 now);
 	u64 sample_bus_clock() const { return m_sample_bus_clock; }
 
 	// SuperXaviX peripheral scheduling
@@ -354,6 +355,7 @@ private:
 	u8 m_control_slot;
 	u8 m_frame_phase;
 	u64 m_next_phase;
+	u64 m_next_descriptor_read;
 	u64 m_sample_bus_clock; // only valid during a sample read callback
 	s32 m_output[OUTPUT_CHANNEL_COUNT];
 	s32 m_previous_output[OUTPUT_CHANNEL_COUNT];

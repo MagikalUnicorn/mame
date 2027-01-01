@@ -8,7 +8,8 @@
 
     Original XaviX timing is inferred from transfer counts on hardware.
     CPU reads compete with tile and sprite fetches on the external bus.
-    Sound contention is estimated from the previous scanline.
+    External sound traffic is estimated from the previous scanline.
+    Direct waves and envelopes share work RAM with the CPU.
 
 ***************************************************************************/
 
@@ -1094,7 +1095,9 @@ u8 xavix_bus_device::cpu_access(u8 external_clocks, read_or_write access, bool w
 		u64 const now = cpu_access_clock();
 		if (!wait)
 		{
-			while (((now + wait) % RAM_SCAN_CLOCKS == RAM_SCAN_START) || (m_max_tilemap_planes && (tilemap_slot(now + wait, 1) >= 0)))
+			while (((now + wait) % RAM_SCAN_CLOCKS == RAM_SCAN_START)
+					|| m_sound->descriptor_read(now + wait)
+					|| (m_max_tilemap_planes && (tilemap_slot(now + wait, 1) >= 0)))
 				++wait;
 		}
 

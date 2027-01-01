@@ -227,6 +227,7 @@ void xavix_sound_device::device_reset()
 	m_control_slot = 0;
 	m_frame_phase = 0;
 	m_next_phase = current_clock() + m_rate_divider + 1;
+	m_next_descriptor_read = 0;
 	std::ranges::fill(m_output, 0);
 	std::ranges::fill(m_previous_output, 0);
 	m_output_clock = 0;
@@ -243,6 +244,7 @@ void xavix_sound_device::device_reset()
 
 void xavix_sound_device::device_post_load()
 {
+	m_next_descriptor_read = 0;
 	m_output_stage.update_latch_clocks();
 	update_descriptor_tap();
 }
@@ -262,8 +264,58 @@ u64 xavix_sound_device::current_clock() const
 
 void xavix_sound_device::synchronize()
 {
+	m_next_descriptor_read = 0;
 	m_stream->update();
 	advance_to(current_clock());
+}
+
+// Direct waves read one descriptor byte per voice scan. The two
+// envelope reads occur only on the scan controlling that voice.
+// Muting the mixer leaves these work RAM accesses running.
+bool xavix_sound_device::descriptor_read(u64 now)
+{
+	if (now < m_next_descriptor_read)
+		return false;
+
+	u32 const period = m_rate_divider + 1;
+	u32 const frame = period * VOICE_COUNT;
+	constexpr u32 control_phases = VOICE_COUNT * VOICE_COUNT;
+	auto const &order = voice_order();
+	u64 next = ~u64(0);
+	auto const reserve = [this, now, period, &next] (u32 phases, u32 count, u32 interval)
+	{
+		// A divider write takes effect on the next reload.
+		if (!phases && m_slot_divider >= count && m_next_phase >= now + count)
+		{
+			next = std::min(next, m_next_phase - count);
+			return;
+		}
+		if (m_rate_divider < count)
+			return;
+
+		u64 edge = m_next_phase + (phases ? phases * period : interval);
+		if (edge < now + count)
+			edge += ((now + count - edge - 1) / interval + 1) * interval;
+		next = std::min(next, edge - count);
+	};
+
+	for (u32 i = 0; i < VOICE_COUNT; ++i)
+	{
+		voice_state const &voice = m_voice[order[i]];
+		if (!voice.active)
+			continue;
+
+		if (voice.output_ready && wave_mode(voice.wave_control & 3) == WAVE_DIRECT)
+			reserve((i + VOICE_COUNT - m_frame_phase) % VOICE_COUNT, WAVE_CLOCK, frame);
+		if (envelope_mode(BIT(voice.envelope_control, 4, 2)) == ENVELOPE_DIRECT)
+		{
+			u32 const phase = (i + VOICE_COUNT - m_control_slot) * VOICE_COUNT - m_frame_phase;
+			reserve((phase + UPDATE_LEFT_ENVELOPE_PHASE) % control_phases, ENVELOPE_CLOCK, frame * VOICE_COUNT);
+			reserve((phase + UPDATE_RIGHT_ENVELOPE_PHASE) % control_phases, ENVELOPE_CLOCK, frame * VOICE_COUNT);
+		}
+	}
+	m_next_descriptor_read = next;
+	return next == now;
 }
 
 void xavix_sound_device::update_descriptor_tap()
@@ -939,6 +991,7 @@ void xavix_sound_device::render_slots(u64 next_frame, u32 first, u32 end)
 		return;
 
 	m_voice[control_voice].advance_command();
+	m_next_descriptor_read = 0;
 	if (m_control_slot == VOICE_COUNT - 1)
 		m_output_stage.mono_swap = !m_output_stage.mono_swap;
 	m_control_slot = (m_control_slot + 1) & (VOICE_COUNT - 1);
