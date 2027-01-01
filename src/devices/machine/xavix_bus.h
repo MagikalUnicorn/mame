@@ -109,13 +109,21 @@ public:
 			|| (!BIT(m_internal.control, 0) && (access == read_or_write::WRITE || !m_fast_read) && m_video->sprite_dma_active());
 	}
 	// Writes sample the wait input before they can start DMA.
-	u8 cpu_access(u8 external_clocks, read_or_write access, bool write_wait = false);
+	u8 cpu_access(u8 external_clocks, read_or_write direction, bool write_wait = false);
 	void before_external_access(u8 access_clocks);
 	u32 dma_read_clocks(offs_t source, bool start);
 	u8 dma_completion_clocks(offs_t source);
-	bool dma_counter_wait() const;
-	s8 sprite_dma_counter_offset() const;
-	u8 timer_read_delay() const;
+
+	// What the CPU can observe before the access completes.
+	struct read_sample
+	{
+		u8 timer_delay;
+		s8 sprite_offset;
+		bool dma_wait;
+	};
+	read_sample cpu_read_sample();
+	s8 sprite_dma_counter_offset();
+
 	u16 idle_ram_address();
 	u8 undriven_r(u8 last_data, u8 access_clocks);
 	u8 sample_external_r(u8 last_data);
@@ -154,10 +162,29 @@ private:
 		u8 data;
 	};
 
-	struct sprite_retry
+	struct cpu_transaction
 	{
+		u64 start;
+		u8 clocks;
+		u8 external_clocks;
+		bool cpu_first;
+		bool forced_wait;
+		u8 wait = 0;
+
+		u8 duration() const { return clocks + wait; }
+		u64 grant_clock() const { return start + wait; }
+	};
+
+	struct sprite_slot
+	{
+		u64 start;
+		bool cpu_first;
 		u8 wait;
 		s8 extra_grants;
+
+		// A lost grant exposes the previous byte. With two grants the CPU
+		// samples on the retry, after the first byte has transferred.
+		read_sample sample() const { return { u8(extra_grants > 0 ? wait : 0), extra_grants, false }; }
 	};
 
 	struct ram_read
@@ -200,16 +227,16 @@ private:
 	void set_bus_demand(xavix_video_device::fetch_demand const &fetches);
 	void set_external_demand(xavix_video_device::fetch_demand const &fetches);
 	TIMER_CALLBACK_MEMBER(bus_scanline);
-	u8 arbitrate_dma(u8 cpu_clocks, bool cpu_first);
-	u8 cpu_external_access(u8 access_clocks, u8 clocks);
-	u32 clocks_to_ram_scan() const;
-	sprite_retry sprite_dma_retry(bool cpu_first) const;
-	sprite_retry sprite_dma_read_retry() const;
-	u32 external_sprite_grants(u8 clocks, u8 &wait, bool cpu_first, bool shared);
-	u8 arbitrate_sprite_dma(u8 clocks, u8 wait, bool cpu_first, bool forced_wait, bool external);
+	cpu_transaction cpu_request(u8 external_clocks, read_or_write direction, bool write_wait) const;
+	u8 arbitrate_dma(cpu_transaction const &access);
+	void arbitrate_internal(cpu_transaction &access);
+	static u32 clocks_to_ram_scan(u64 start);
+	sprite_slot const &sprite_dma_slot(cpu_transaction const &access);
+	u32 external_sprite_grants(cpu_transaction &access, bool shared);
+	void arbitrate_sprite_dma(cpu_transaction &access);
 	u32 display_wait(display_queue &line, u64 base, u64 now, u64 end);
 	void end_scan();
-	u8 external_wait(u64 now, u8 access_clocks, u8 clocks);
+	u8 external_wait(cpu_transaction const &access);
 	u32 service_external_requests(u64 now, std::optional<u8> dma_access = {}, u8 launch = 0);
 	u64 cpu_access_clock() const;
 	bool ram_slot_busy(u64 clock, u8 slot_clocks = NORMAL_ACCESS_CLOCKS);
@@ -265,6 +292,10 @@ private:
 	bool m_first_dma_byte;
 	u8 m_low_dma_irq_clocks;
 	u8 m_sprite_dma_phase;
+
+	// Derived only from the access clock and priority. A mapped counter
+	// read can request this slot before the CPU finishes its access.
+	sprite_slot m_sprite_slot;
 };
 
 class xavix2000_bus_device : public xavix_bus_device_base

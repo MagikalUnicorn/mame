@@ -261,7 +261,7 @@ void xavix_soc_device::device_add_mconfig(machine_config &config)
 	m_bus->external_access_clocks_callback().set(FUNC(xavix_soc_device::external_access_clocks));
 
 	m_adc->set_wait_callback(m_bus, FUNC(xavix_bus_device::cpu_wait));
-	m_timer->count_read_delay_callback().set(m_bus, FUNC(xavix_bus_device::timer_read_delay));
+	m_timer->count_read_delay_callback().set([this] () -> u8 { return m_bus->cpu_read_sample().timer_delay; });
 
 	m_math->set_clock(DERIVED_CLOCK(1, 1));
 	m_math->open_bus_callback().set(*this, FUNC(xavix_soc_device::cpu_open_bus_r));
@@ -277,7 +277,7 @@ void xavix_soc_device::device_add_mconfig(machine_config &config)
 	{
 		// Writes to the DMA registers can replace a counter instead of
 		// incrementing it. Leave these reads to the transfer callback.
-		return (destination < 0x7980 || destination > 0x7988) && m_bus->dma_counter_wait();
+		return (destination < 0x7980 || destination > 0x7988) && m_bus->cpu_read_sample().dma_wait;
 	});
 	m_dma->completion_clocks_callback().set(m_bus, FUNC(xavix_bus_device::dma_completion_clocks));
 	m_dma->source_read_callback().set(FUNC(xavix_soc_device::dma_source_r));

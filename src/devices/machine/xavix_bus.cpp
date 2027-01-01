@@ -119,6 +119,7 @@ xavix_bus_device::xavix_bus_device(const machine_config &mconfig, const char *ta
 	, m_external_access_clocks_cb(*this, 0)
 	, m_graphics_read_cb(*this, 0xff)
 	, m_scanline_timer(nullptr)
+	, m_sprite_slot{ ~u64(0), false, 0, 0 }
 {
 }
 
@@ -754,12 +755,15 @@ u32 xavix_bus_device::display_wait(display_queue &line, u64 base, u64 now, u64 e
 	return m_display_free > now ? m_display_free - now : 0;
 }
 
-u8 xavix_bus_device::external_wait(u64 now, u8 access_clocks, u8 clocks)
+u8 xavix_bus_device::external_wait(cpu_transaction const &access)
 {
 	u8 const priority = m_external.gated_priority(m_external_slot);
 	m_external.advance(m_external_slot);
-	if (access_clocks < 3)
+	if (access.external_clocks < 3)
 		return 0;
+
+	u64 const now = access.start;
+	u8 const clocks = access.clocks;
 
 	u32 const idle = m_external_idle;
 	u32 const isolated = m_isolated_wait;
@@ -850,59 +854,77 @@ u8 xavix_bus_device::dma_completion_clocks(offs_t source)
 	return m_external_access_clocks_cb(source) ? 2 : m_low_dma_irq_clocks;
 }
 
-bool xavix_bus_device::dma_counter_wait() const
+//-------------------------------------------------
+//  CPU requests and read sampling
+//-------------------------------------------------
+
+inline ATTR_FORCE_INLINE auto xavix_bus_device::cpu_request(u8 external_clocks, read_or_write direction, bool write_wait) const -> cpu_transaction
 {
-	// A normal CPU read shares two-clock slots with sprite DMA.
-	// Fast reads fit in one slot and CPU-first grants bypass the wait.
-	return !m_fast_read && !BIT(m_internal.control, 1) && m_video->sprite_dma_active()
-			&& m_internal.gated_priority(m_internal_slot) != CPU_PRIORITY;
+	// $7ff9 bit 1 shortens CPU reads, including instruction fetches.
+	// External accesses replace one internal clock with the programmed length.
+	u8 const clocks = direction == read_or_write::READ ? cpu_read_clocks() : NORMAL_ACCESS_CLOCKS;
+	return {
+		cpu_access_clock(),
+		u8(external_clocks ? clocks - 1 + external_clocks : clocks),
+		external_clocks,
+		m_internal.gated_priority(m_internal_slot) == CPU_PRIORITY,
+		!external_clocks && (direction == read_or_write::READ ? cpu_wait(direction) : write_wait)
+	};
 }
 
-auto xavix_bus_device::sprite_dma_retry(bool cpu_first) const -> sprite_retry
+auto xavix_bus_device::sprite_dma_slot(cpu_transaction const &access) -> sprite_slot const &
 {
-	// A RAM scan can displace a sprite grant in the first half of a
-	// wait-state slot, or delay the CPU for a second grant in the last half.
-	u32 const scan = clocks_to_ram_scan();
-	if (scan >= WAIT_ACCESS_CLOCKS)
+	if (m_sprite_slot.start == access.start && m_sprite_slot.cpu_first == access.cpu_first)
+		return m_sprite_slot;
+
+	// A scan in the first half can cost the sprite engine a grant.
+	// A scan in the second half can force the CPU to retry instead.
+	u32 const scan = clocks_to_ram_scan(access.start);
+	m_sprite_slot = { access.start, access.cpu_first, 0, 0 };
+	if (scan < WAIT_ACCESS_CLOCKS)
+	{
+		if (access.cpu_first && (scan < 2))
+		{
+			m_sprite_slot.extra_grants = -1;
+		}
+		else if (!access.cpu_first && (scan >= 2))
+		{
+			m_sprite_slot.wait = WAIT_ACCESS_CLOCKS;
+			m_sprite_slot.extra_grants = 1;
+		}
+		else
+		{
+			m_sprite_slot.wait = 2;
+		}
+	}
+	return m_sprite_slot;
+}
+
+auto xavix_bus_device::cpu_read_sample() -> read_sample
+{
+	if (!m_video->sprite_dma_active() || machine().side_effects_disabled()
+			|| machine().scheduler().currently_executing() != m_cpu.target())
 		return { };
-	if (cpu_first && (scan < 2))
-		return { 0, -1 };
-	if (!cpu_first && (scan >= 2))
-		return { WAIT_ACCESS_CLOCKS, 1 };
-	return { 2, 0 };
-}
 
-auto xavix_bus_device::sprite_dma_read_retry() const -> sprite_retry
-{
-	if (!m_video->sprite_dma_granted() || machine().side_effects_disabled()
-			|| !machine().scheduler().currently_executing())
-		return { };
-
-	// Reads sample the current slot before cpu_access advances the table.
-	return sprite_dma_retry(m_internal.gated_priority(m_internal_slot) == CPU_PRIORITY);
-}
-
-s8 xavix_bus_device::sprite_dma_counter_offset() const
-{
+	cpu_transaction const access = cpu_request(0, read_or_write::READ, false);
 	if (!BIT(m_internal.control, 1))
-		return m_dma->counter_advances(read_or_write::READ) ? 1 : 0;
+	{
+		// A normal CPU read shares two-clock slots with sprite DMA.
+		// Fast reads fit in one slot and CPU-first grants bypass the wait.
+		return { 0, 0, (access.clocks == NORMAL_ACCESS_CLOCKS) && !access.cpu_first };
+	}
 
-	// A lost grant exposes the previous byte. With two grants the CPU
-	// sees the first byte before the second one is transferred.
-	return sprite_dma_read_retry().extra_grants;
+	return m_video->sprite_dma_granted() ? sprite_dma_slot(access).sample() : read_sample{};
 }
 
-u8 xavix_bus_device::timer_read_delay() const
+s8 xavix_bus_device::sprite_dma_counter_offset()
 {
-	if (!BIT(m_internal.control, 1) || !m_video->sprite_dma_active())
-		return 0;
-
-	// Only a second grant delays the timer sample until the CPU retries.
-	sprite_retry const retry = sprite_dma_read_retry();
-	return (retry.extra_grants > 0) ? retry.wait : 0;
+	// A shared read can cross a general DMA source read as well.
+	read_sample const sample = cpu_read_sample();
+	return sample.dma_wait ? m_dma->counter_advances(read_or_write::READ) : sample.sprite_offset;
 }
 
-u8 xavix_bus_device::arbitrate_dma(u8 cpu_clocks, bool cpu_first)
+u8 xavix_bus_device::arbitrate_dma(cpu_transaction const &access)
 {
 	auto const transfer = m_dma->pending_transfer();
 	if (!transfer)
@@ -913,13 +935,13 @@ u8 xavix_bus_device::arbitrate_dma(u8 cpu_clocks, bool cpu_first)
 	bool const sprite = m_video->sprite_dma_active();
 	int const remaining = transfer->clocks;
 	int const to_write = transfer->clocks_to_write();
-	if (!cpu_clocks && cpu_first && (!slow || sprite))
+	if (!access.external_clocks && access.cpu_first && (!slow || sprite))
 	{
 		// CPU-first grants leave no internal slot for general DMA when the
 		// CPU and sprite engine both make consecutive two-clock requests.
 		// A later read can continue beyond the two occupied slots.
-		if (slow && (remaining <= 4))
-			m_dma->delay_transfer(4);
+		if (slow && (remaining <= WAIT_ACCESS_CLOCKS))
+			m_dma->delay_transfer(WAIT_ACCESS_CLOCKS);
 		else if (!slow && m_first_dma_byte)
 		{
 			// The CPU takes the first clock. The completion signal
@@ -930,7 +952,7 @@ u8 xavix_bus_device::arbitrate_dma(u8 cpu_clocks, bool cpu_first)
 		}
 		return 0;
 	}
-	if (!cpu_clocks && sprite)
+	if (!access.external_clocks && sprite)
 	{
 		// The first sprite fetch shares the start write. Finish the
 		// current two-clock slot before resuming general DMA.
@@ -958,12 +980,12 @@ u8 xavix_bus_device::arbitrate_dma(u8 cpu_clocks, bool cpu_first)
 	// interleave with internal accesses. Longer CPU accesses extend the byte.
 	if (!source_clocks || (slow && source_clocks + 1 <= MIN_WAIT_READ_CLOCKS))
 	{
-		int const cycle = slow ? 4 : 3;
-		if (cpu_clocks > cycle)
-			m_dma->delay_transfer(cpu_clocks - cycle);
+		int const cycle = slow ? WAIT_ACCESS_CLOCKS : NORMAL_ACCESS_CLOCKS;
+		if (access.external_clocks && access.clocks > cycle)
+			m_dma->delay_transfer(access.clocks - cycle);
 		return 0;
 	}
-	if (!cpu_clocks && slow)
+	if (!access.external_clocks && slow)
 	{
 		// Compare the start of the two-clock DMA write with the CPU
 		// request two clocks into its cycle. Use the same reference
@@ -977,7 +999,7 @@ u8 xavix_bus_device::arbitrate_dma(u8 cpu_clocks, bool cpu_first)
 	int const period = source_clocks + 2;
 	int const slot = (to_write + period) % period + 1;
 
-	if (!cpu_clocks)
+	if (!access.external_clocks)
 	{
 		// Only consecutive internal accesses lose a clock on a byte
 		// boundary. An external access already includes the turnaround.
@@ -988,7 +1010,7 @@ u8 xavix_bus_device::arbitrate_dma(u8 cpu_clocks, bool cpu_first)
 	// Both reads still share the two turnaround clocks.
 	if ((slot == period) && (m_external.gated_priority(m_external_slot) == CPU_PRIORITY))
 	{
-		m_dma->delay_transfer(cpu_clocks - 2);
+		m_dma->delay_transfer(access.clocks - 2);
 		return 0;
 	}
 
@@ -998,8 +1020,8 @@ u8 xavix_bus_device::arbitrate_dma(u8 cpu_clocks, bool cpu_first)
 	u8 const wait = std::max(0, overlap);
 	// With internal waits the CPU can overlap one more turnaround
 	// clock unless sprite DMA occupies the internal bus.
-	int const turnaround = MIN_WAIT_READ_CLOCKS + (slow && !sprite && (cpu_clocks >= MIN_WAIT_READ_CLOCKS));
-	int const delay = std::max(0, cpu_clocks - turnaround + std::max(0, -overlap));
+	int const turnaround = MIN_WAIT_READ_CLOCKS + (slow && !sprite && (access.clocks >= MIN_WAIT_READ_CLOCKS));
+	int const delay = std::max(0, access.clocks - turnaround + std::max(0, -overlap));
 	if (delay)
 		m_dma->delay_transfer(delay);
 	return wait;
@@ -1095,11 +1117,11 @@ void xavix_bus_device::sprite_dma_access()
 	m_internal.advance(m_internal_slot);
 }
 
-u32 xavix_bus_device::external_sprite_grants(u8 clocks, u8 &wait, bool cpu_first, bool shared)
+u32 xavix_bus_device::external_sprite_grants(cpu_transaction &access, bool shared)
 {
 	// Carry a partial sprite slot from the preceding CPU access.
 	u32 const period = shared ? 2 : 3;
-	u32 const length = clocks + wait;
+	u32 const length = access.duration();
 	u32 elapsed = length + m_sprite_dma_phase;
 	if (!shared && m_dma->active())
 	{
@@ -1115,35 +1137,35 @@ u32 xavix_bus_device::external_sprite_grants(u8 clocks, u8 &wait, bool cpu_first
 		// On the first external access the RAM scan can displace a grant
 		// or delay the turnaround. With sprite priority a scan has to
 		// coincide with the start of the access or a sprite slot.
-		u32 const scan = clocks_to_ram_scan();
+		u32 const scan = clocks_to_ram_scan(access.start);
 		bool const slot = ((scan + m_sprite_dma_phase) % period) == 0;
-		bool const displaced = (scan < length) && (cpu_first || !scan || slot);
+		bool const displaced = (scan < length) && (access.cpu_first || !scan || slot);
 		if (displaced && grants)
 			--grants;
 
 		// A coincident scan absorbs the CPU turnaround clock.
 		u32 turnaround;
-		if (cpu_first)
+		if (access.cpu_first)
 			turnaround = (scan > length) ? 1 : 0;
 		else if (displaced)
 			turnaround = 0;
 		else
 			turnaround = (scan < length + 2) ? 2 : 1;
-		wait += std::min<u32>(turnaround, std::numeric_limits<u8>::max() - length);
+		access.wait += std::min<u32>(turnaround, std::numeric_limits<u8>::max() - length);
 	}
 	m_sprite_dma_phase = elapsed % period;
 	return grants;
 }
 
-u32 xavix_bus_device::clocks_to_ram_scan() const
+u32 xavix_bus_device::clocks_to_ram_scan(u64 start)
 {
 	// In wait-state mode sprite DMA sees the scan one clock before
 	// the CPU tests the end of its four-clock slot.
-	u32 const phase = cpu_access_clock() % RAM_SCAN_CLOCKS;
+	u32 const phase = start % RAM_SCAN_CLOCKS;
 	return (RAM_SCAN_START + NORMAL_ACCESS_CLOCKS + RAM_SCAN_CLOCKS - phase) % RAM_SCAN_CLOCKS;
 }
 
-u8 xavix_bus_device::arbitrate_sprite_dma(u8 clocks, u8 wait, bool cpu_first, bool forced_wait, bool external)
+void xavix_bus_device::arbitrate_sprite_dma(cpu_transaction &access)
 {
 	bool const granted = m_video->sprite_dma_granted();
 	// A CPU launch shares its first slot with the control write. Keep
@@ -1151,23 +1173,22 @@ u8 xavix_bus_device::arbitrate_sprite_dma(u8 clocks, u8 wait, bool cpu_first, bo
 	if (!m_video->sprite_dma_cpu_started() && !m_internal.control && !m_dma->active())
 	{
 		m_video->run_sprite_dma();
-		return wait;
+		return;
 	}
 
 	bool const shared = !BIT(m_internal.control, 1);
 	u32 grants = 1;
-	if (external)
+	if (access.external_clocks)
 	{
-		grants = external_sprite_grants(clocks, wait, cpu_first, shared);
+		grants = external_sprite_grants(access, shared);
 	}
-	else if (shared && granted && forced_wait && !cpu_first && !m_dma->active())
+	else if (shared && granted && access.forced_wait && !access.cpu_first && !m_dma->active())
 	{
 		// A sprite fetch needs one free clock in a two-clock slot. The
 		// CPU needs the last two clocks of its four-clock slot. A RAM
 		// scan or sound read can stall either requester independently.
-		u64 const now = cpu_access_clock();
 		u32 next = (m_sprite_dma_phase == 1) ? 1 : 2;
-		u32 end = clocks + wait;
+		u32 end = access.duration();
 		// An odd external access already supplied the alignment clock.
 		if (!m_external_idle && (next == 1))
 			--end;
@@ -1177,7 +1198,7 @@ u8 xavix_bus_device::arbitrate_sprite_dma(u8 clocks, u8 wait, bool cpu_first, bo
 		{
 			if ((tick != next) && (tick + 1 < end))
 				continue;
-			if (ram_slot_busy(now + tick))
+			if (ram_slot_busy(access.start + tick))
 			{
 				if (tick == next)
 					++next;
@@ -1190,32 +1211,31 @@ u8 xavix_bus_device::arbitrate_sprite_dma(u8 clocks, u8 wait, bool cpu_first, bo
 			}
 		}
 		m_sprite_dma_phase = end + 2 - next;
-		wait = end - clocks;
+		access.wait = end - access.clocks;
 	}
 	else
 	{
 		// A CPU-first grant leaves one clock of a two-clock sprite slot.
-		m_sprite_dma_phase = cpu_first ? 1 : (shared ? 0 : 2);
-		if (granted && !cpu_first)
+		m_sprite_dma_phase = access.cpu_first ? 1 : (shared ? 0 : 2);
+		if (granted && !access.cpu_first)
 		{
 			// The initiating write grants just one byte. Later accesses
 			// occupy whole two-clock slots, or four clocks per byte with
 			// wait states. General DMA can extend the access further.
-			u8 const period = (shared || !forced_wait) ? 2 : WAIT_ACCESS_CLOCKS;
-			wait = std::max<u8>((period == 2) ? (clocks & 1) : (period - clocks), wait);
-			grants = (clocks + wait) / period;
+			u8 const period = (shared || !access.forced_wait) ? 2 : WAIT_ACCESS_CLOCKS;
+			access.wait = std::max<u8>((period == 2) ? (access.clocks & 1) : (period - access.clocks), access.wait);
+			grants = access.duration() / period;
 		}
 
 		if (!shared && granted)
 		{
-			sprite_retry const retry = sprite_dma_retry(cpu_first);
-			wait += retry.wait;
-			grants += retry.extra_grants;
+			sprite_slot const &slot = sprite_dma_slot(access);
+			access.wait += slot.wait;
+			grants += slot.extra_grants;
 		}
 	}
 
-	m_video->grant_sprite_dma(grants, clocks + wait, shared);
-	return wait;
+	m_video->grant_sprite_dma(grants, access.duration(), shared);
 }
 
 // Check the RAM scan relative to the end of the CPU cycle, including
@@ -1227,106 +1247,96 @@ bool xavix_bus_device::ram_slot_busy(u64 clock, u8 slot_clocks)
 			|| m_sound->descriptor_read(clock + 1);
 }
 
-u8 xavix_bus_device::cpu_access(u8 external_clocks, read_or_write access, bool write_wait)
+inline ATTR_FORCE_INLINE void xavix_bus_device::arbitrate_internal(cpu_transaction &access)
 {
-	// $7ff9 bit 1 shortens CPU reads, including instruction fetches.
-	// External accesses replace one internal clock with the programmed length.
-	u8 const clocks = access == read_or_write::READ ? cpu_read_clocks() : NORMAL_ACCESS_CLOCKS;
-	if (external_clocks)
-		return cpu_external_access(external_clocks, clocks - 1 + external_clocks);
-
-	bool const forced_wait = access == read_or_write::READ ? cpu_wait(access) : write_wait;
-	u8 const slot = m_internal_slot;
-	u8 wait = 0;
-	if (m_dma->active())
-		wait = arbitrate_dma(0, m_internal.gated_priority(slot) == CPU_PRIORITY);
-
-	if (forced_wait)
-		wait = std::max<u8>(1, wait);
+	if (access.forced_wait)
+		access.wait = std::max<u8>(1, access.wait);
 
 	// Retire pending sprite reads even when the CPU already has to wait.
-	u64 const now = cpu_access_clock();
-	bool const check_map = !wait && m_max_tilemap_planes;
+	u64 const now = access.start;
+	bool const check_map = !access.wait && m_max_tilemap_planes;
 	while (m_ram_head != m_ram_tail)
 	{
 		ram_read const &read = m_ram_queue[m_ram_head];
 		if (now < read.start + read.length)
 		{
 			if ((now >= read.start) && !BIT(now - read.start, 0))
-				wait = std::max<u8>(1, wait);
+				access.wait = std::max<u8>(1, access.wait);
 			break;
 		}
 		++m_ram_head;
 	}
 
-	// The slot sequence continues between transfers and across control
-	// changes. Each CPU low-bus access and sprite source read advances it.
-	m_internal.advance(m_internal_slot);
-
 	// A write changing the wait setting finishes with the previous timing.
 	bool const sprite = m_video->sprite_dma_active();
-	bool const slow = sprite ? BIT(m_internal.control, 1) : forced_wait;
+	bool const slow = sprite ? BIT(m_internal.control, 1) : access.forced_wait;
 
 	// The launch write still uses an ordinary wait-state CPU slot.
 	if (!sprite || (slow && !m_video->sprite_dma_granted()))
 	{
 		// Fast reads use the earlier clock. Wait-state mode needs both clocks free.
-		u64 const end = now + clocks;
+		u64 const end = now + access.clocks;
 		if (slow)
 		{
-			while (ram_slot_busy(end + wait - 1, WAIT_ACCESS_CLOCKS)
-					|| ram_slot_busy(end + wait, WAIT_ACCESS_CLOCKS))
-				++wait;
+			while (ram_slot_busy(end + access.wait - 1, WAIT_ACCESS_CLOCKS)
+					|| ram_slot_busy(end + access.wait, WAIT_ACCESS_CLOCKS))
+				++access.wait;
 		}
 		else
 		{
 			u64 const sample = m_fast_read ? (end - 1) : end;
-			u8 const initial = wait;
-			while (ram_slot_busy(sample + wait))
-				++wait;
+			u8 const initial = access.wait;
+			while (ram_slot_busy(sample + access.wait))
+				++access.wait;
 
 			// The deferred sprite byte can take the first slot after a RAM scan.
-			u64 const retry = now + wait;
-			if ((wait > initial) && (m_ram_head != m_ram_tail) && (m_ram_queue[m_ram_head].start == retry)
+			u64 const retry = access.grant_clock();
+			if ((access.wait > initial) && (m_ram_head != m_ram_tail) && (m_ram_queue[m_ram_head].start == retry)
 					&& (retry % RAM_SCAN_CLOCKS == RAM_SCAN_START + 1))
-				++wait;
+				++access.wait;
 		}
 	}
 
 	// A RAM scan or sound read can delay the CPU into a tilemap fetch.
 	if (check_map)
 	{
-		while (tilemap_slot(now + wait, 1) >= 0)
-			++wait;
+		while (tilemap_slot(access.grant_clock(), 1) >= 0)
+			++access.wait;
 	}
-	if (sprite)
-		wait = arbitrate_sprite_dma(clocks, wait, m_internal.gated_priority(slot) == CPU_PRIORITY, forced_wait, false);
-
-	m_external_idle = std::min(m_line_clocks, m_external_idle + clocks + wait);
-	return clocks + wait;
 }
 
-u8 xavix_bus_device::cpu_external_access(u8 access_clocks, u8 clocks)
+u8 xavix_bus_device::cpu_access(u8 external_clocks, read_or_write direction, bool write_wait)
 {
-	u8 wait = 0;
+	cpu_transaction access = cpu_request(external_clocks, direction, write_wait);
 	if (m_dma->active())
-		wait = arbitrate_dma(clocks, m_internal.gated_priority(m_internal_slot) == CPU_PRIORITY);
-	u64 const now = cpu_access_clock();
-	wait = std::max(wait, external_wait(now, access_clocks, clocks));
-	if (m_video->sprite_dma_active())
-		wait = arbitrate_sprite_dma(clocks, wait, m_internal.gated_priority(m_internal_slot) == CPU_PRIORITY, false, true);
+		access.wait = arbitrate_dma(access);
+	if (external_clocks)
+		access.wait = std::max(access.wait, external_wait(access));
+	else
+		arbitrate_internal(access);
 
-	m_external_idle = 0;
-	// A CPU-priority grant can interrupt a display transfer.
-	// Preserve its remaining data clocks.
-	u64 const grant = now + wait;
-	if (grant < m_display_free)
+	if (m_video->sprite_dma_active())
+		arbitrate_sprite_dma(access);
+
+	if (external_clocks)
 	{
-		m_display_free += access_clocks;
-		m_display_ready += access_clocks;
+		m_external_idle = 0;
+		// A CPU-priority grant can interrupt a display transfer.
+		// Preserve its remaining data clocks.
+		if (access.grant_clock() < m_display_free)
+		{
+			m_display_free += external_clocks;
+			m_display_ready += external_clocks;
+		}
+		else
+			m_display_free = access.grant_clock() + external_clocks;
 	}
 	else
-		m_display_free = grant + access_clocks;
+	{
+		// Low-bus accesses and sprite source reads advance the same table.
+		m_internal.advance(m_internal_slot);
+		m_external_idle = std::min(m_line_clocks, m_external_idle + access.duration());
+	}
 
-	return clocks + wait;
+	return access.duration();
 }
